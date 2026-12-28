@@ -9,6 +9,8 @@ function showTab(name) {
     $(tab).setAttribute('aria-selected', String(key === name));
     $(panel).hidden = key !== name;
   }
+  // 색감 · 제목 패널은 하나를 두 탭이 함께 씀
+  $(name === 'video' ? 'videoToolsSlot' : 'imageToolsSlot').appendChild($('styleTools'));
   if (name === 'video') fitStage();
   else {
     video.pause();
@@ -196,6 +198,7 @@ $('motionBtn').addEventListener('click', async () => {
         colors: 256,
         dither: 'sierra2_4a',
         targetMB: 5,
+        ...styleOptions(),
       }),
     });
     const data = await res.json();
@@ -224,6 +227,19 @@ function showMotionResult(data) {
     clip.load();
     image.src = data.url;
   }
+  const thumbImage = $('motionThumbImg');
+  const thumbClip = $('motionThumbVideo');
+  thumbImage.hidden = isVideo;
+  thumbClip.hidden = !isVideo;
+  if (isVideo) {
+    thumbImage.removeAttribute('src');
+    thumbClip.src = data.url;
+  } else {
+    thumbClip.removeAttribute('src');
+    thumbClip.load();
+    thumbImage.src = data.url;
+  }
+  setWorkTitle($('motionResult'));
   $('motionDownload').href = data.downloadUrl;
   fillMeta($('motionResultMeta'), [
     ['용량', formatBytes(data.bytes)],
@@ -234,6 +250,7 @@ function showMotionResult(data) {
     ['효과', data.effects.map((e) => EFFECT_LABELS[e]).join(', ') || '없음'],
     ['설정', isVideo ? `MP4 · ${data.fps}FPS` : `${data.settings.fps}FPS · ${data.settings.colors}색`],
     ...(isVideo ? [] : [['자동 압축', compressionText(data)]]),
+    ['꾸미기', decorationText(data)],
     ['파일명', data.filename],
   ]);
   const over = data.targetMet === false;
@@ -243,6 +260,7 @@ function showMotionResult(data) {
     : '';
   $('motionResult').hidden = false;
   $('motionResult').scrollIntoView({ behavior: 'smooth' });
+  loadHistory();
 }
 $('motionFolderBtn').addEventListener('click', () => openOutputFolder($('motionMessage')));
 

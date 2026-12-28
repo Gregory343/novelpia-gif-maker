@@ -1,7 +1,7 @@
 @echo off
 setlocal EnableExtensions
 chcp 65001 >nul
-title 노벨피아 GIF 메이커
+title 노벨GIF
 
 set "APP_DIR=%~dp0"
 if "%APP_DIR:~-1%"=="\" set "APP_DIR=%APP_DIR:~0,-1%"
@@ -21,7 +21,7 @@ goto run
 
 :first_check
 echo ========================================================
-echo  노벨피아 GIF 메이커 최초 실행 환경 점검 중...
+echo  노벨GIF 최초 실행 환경 점검 중...
 echo ========================================================
 
 set "MISSING_NODE=0"
@@ -147,7 +147,7 @@ if not exist "%STATE_DIR%" mkdir "%STATE_DIR%"
 echo ok > "%SETUP_MARK%"
 
 :run
-rem 이미 켜져 있는 이전 버전 노벨피아 GIF 메이커가 있으면 안전하게 종료 후 재시작
+rem 이미 켜져 있는 이전 버전 노벨GIF 가 있으면 안전하게 종료 후 재시작
 powershell -NoProfile -Command "try { $h = Invoke-RestMethod -Uri 'http://127.0.0.1:3456/api/health' -TimeoutSec 1; if ($h.app -eq 'novelpia-gif-maker') { Get-NetTCPConnection -LocalPort 3456 -State Listen -ErrorAction SilentlyContinue | ForEach-Object { Stop-Process -Id $_.OwningProcess -Force -ErrorAction SilentlyContinue }; Start-Sleep -Milliseconds 400 } } catch {}" >nul 2>nul
 set OPEN_BROWSER=1
 node "%APP_DIR%\server.js"

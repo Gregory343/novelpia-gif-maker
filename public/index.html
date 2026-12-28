@@ -3,13 +3,13 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>노벨피아 GIF 메이커</title>
-  <link rel="icon" href="data:,">
+  <title>노벨GIF</title>
+  <link rel="icon" type="image/svg+xml" href="favicon.svg">
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
   <header>
-    <h1>🎬 노벨피아 GIF 메이커</h1>
+    <h1 class="brand"><img src="logo.svg" alt="" width="34" height="34">노벨GIF</h1>
     <span>AI 영상 · 이미지 → 움직이는 표지</span>
     <span id="systemInfo" class="system" role="status">PC 사양 확인 중…</span>
   </header>
@@ -146,16 +146,109 @@
         </label>
         <label class="check"><input id="boomerang" type="checkbox"> 왕복(부메랑) 루프 (정재생 → 역재생으로 끊김 없이 연결)</label>
         <p id="boomerangHint" class="hint" hidden>재생 길이가 2배가 되므로, 5MB 이하를 맞추려면 2~3초 구간을 추천합니다.</p>
+      </div>
+
+      <div id="videoToolsSlot" class="column">
+        <div id="styleTools" class="column">
+          <details class="panel">
+            <summary>🎨 색감 보정</summary>
+            <div class="row presets" id="colorPresets">
+              <button type="button" data-preset="original" aria-pressed="true">원본</button>
+              <button type="button" data-preset="romance" aria-pressed="false">🌸 로판 화사하게</button>
+              <button type="button" data-preset="dark" aria-pressed="false">⚔️ 다크 판타지</button>
+              <button type="button" data-preset="anime" aria-pressed="false">✨ 선명한 애니</button>
+            </div>
+            <label>밝기 <output for="brightness"></output>
+              <span class="row"><input id="brightness" type="range" min="-0.25" max="0.25" step="0.01" value="0"></span>
+            </label>
+            <label>대비 <output for="contrast"></output>
+              <span class="row"><input id="contrast" type="range" min="0.7" max="1.4" step="0.01" value="1"></span>
+            </label>
+            <label>채도 <output for="saturation"></output>
+              <span class="row"><input id="saturation" type="range" min="0.5" max="1.6" step="0.01" value="1"></span>
+            </label>
+            <label>선명도 <output for="sharpen"></output>
+              <span class="row"><input id="sharpen" type="range" min="0" max="1.5" step="0.05" value="0"></span>
+            </label>
+          </details>
+
+          <details class="panel">
+            <summary>🔤 작품 제목 · 타이틀 로고</summary>
+            <label>작품 제목 텍스트 (선택, 최대 60자)
+              <input id="titleText" type="text" maxlength="60" placeholder="예) 달빛 서점의 마지막 손님">
+            </label>
+            <div class="grid">
+              <label>제목 위치
+                <select id="textPosition">
+                  <option value="top">상단</option><option value="middle">중단</option><option value="bottom" selected>하단</option>
+                </select>
+              </label>
+              <label>글자 크기 (20~72)
+                <input id="fontSize" type="number" min="20" max="72" step="1" value="36">
+              </label>
+              <label>글자 색
+                <input id="textColor" type="color" value="#ffffff">
+              </label>
+              <label>외곽선 색
+                <input id="strokeColor" type="color" value="#000000">
+              </label>
+            </div>
+            <label>투명 PNG 로고 (선택)
+              <input id="logoInput" type="file" accept=".png,.webp,image/png,image/webp">
+            </label>
+            <div id="logoChosen" class="row logo-chosen" hidden>
+              <img id="logoThumb" alt="업로드한 로고">
+              <button id="logoRemove" type="button" aria-label="로고 제거" title="로고 제거">×</button>
+            </div>
+            <p id="logoStatus" class="hint" role="status"></p>
+            <div class="grid">
+              <label>로고 위치
+                <select id="logoPosition">
+                  <option value="top" selected>상단</option><option value="middle">중단</option><option value="bottom">하단</option>
+                </select>
+              </label>
+              <label>로고 너비 (%)
+                <input id="logoWidth" type="number" min="20" max="95" step="1" value="70">
+              </label>
+            </div>
+            <p class="hint">글자 크기는 400×600 표지 기준이며, 해상도가 커지면 같은 비율로 커집니다.</p>
+          </details>
+        </div>
+      </div>
+
+      <div class="panel">
         <button id="convertBtn" type="button" class="primary" disabled>GIF 만들기</button>
         <p id="convertStatus" role="status"></p>
       </div>
     </aside>
 
     <section id="result" class="panel result" hidden>
-      <div class="cover">
-        <img id="resultImg" alt="생성된 GIF 표지 미리보기">
+      <div class="showcase" data-bg="dark">
+        <div class="row showcase-tools">
+          <button type="button" class="bg-toggle">☀️ 밝은 배경</button>
+          <label id="compareToggleLabel" class="check" hidden><input id="compareToggle" type="checkbox"> 전/후 비교 슬라이더</label>
+        </div>
+        <div class="showcase-stage">
+          <figure>
+            <div class="cover">
+              <img id="resultImg" alt="생성된 GIF 표지 미리보기">
+              <div id="compare" class="compare" hidden>
+                <img id="beforeImg" alt="워터마크 제거 전 원본 프레임">
+                <span class="tag before">Before</span><span class="tag after">After</span>
+                <input id="compareRange" type="range" min="0" max="100" value="50" aria-label="전/후 비교 위치">
+              </div>
+            </div>
+            <figcaption>표지 (400×600 비율)</figcaption>
+          </figure>
+          <figure class="list-card">
+            <div class="thumb"><img id="resultThumb" alt="목록 썸네일 미리보기"></div>
+            <strong class="work-title"></strong>
+            <span class="badge">판타지</span>
+            <figcaption>노벨피아 목록 미리보기</figcaption>
+          </figure>
+        </div>
       </div>
-      <div>
+      <div class="result-info">
         <h2>완성!</h2>
         <dl id="resultMeta"></dl>
         <p id="resultWarn" class="warn" hidden></p>
@@ -193,6 +286,8 @@
           <div id="imageStage">
             <img id="sourceImage" alt="업로드한 원본 이미지" draggable="false">
             <div id="imageCropBox" class="box crop">
+              <canvas id="liveBase" hidden></canvas>
+              <canvas id="liveFx" hidden></canvas>
               <i data-h="nw"></i><i data-h="ne"></i><i data-h="sw"></i><i data-h="se"></i>
             </div>
           </div>
@@ -200,13 +295,25 @@
         <div class="row">
           <button id="imageCenterBtn" type="button">가운데 맞춤</button>
           <button id="imageMaxBtn" type="button">최대 크기</button>
+          <button id="liveBtn" type="button" aria-pressed="false">▶ 효과 미리보기</button>
         </div>
+        <p id="liveHint" class="hint" hidden>가볍게 흉내 낸 미리보기라 완성본과 조금 다를 수 있습니다 (선명도는 완성본에만 적용).</p>
         <p class="info" id="imageInfo"></p>
         <p class="info" id="imageCropInfo"></p>
       </div>
     </section>
 
     <aside class="column">
+      <div class="panel">
+        <h2>장르별 원클릭 연출</h2>
+        <div class="row presets" id="genrePresets">
+          <button type="button" data-genre="romance">🌸 로판 감성</button>
+          <button type="button" data-genre="dark">⚔️ 다크 판타지</button>
+          <button type="button" data-genre="noir">🌧️ 비 오는 느와르</button>
+          <button type="button" data-genre="holy">✨ 신성 판타지</button>
+        </div>
+      </div>
+
       <div class="panel">
         <h2>모션</h2>
         <label>길이 (초)
@@ -252,6 +359,8 @@
         </label>
       </div>
 
+      <div id="imageToolsSlot" class="column"></div>
+
       <div class="panel">
         <h2>출력</h2>
         <label>출력 형식
@@ -281,11 +390,30 @@
     </aside>
 
     <section id="motionResult" class="panel result" hidden>
-      <div class="cover">
-        <img id="motionResultImg" alt="생성된 모션 표지 미리보기">
-        <video id="motionResultVideo" muted loop autoplay playsinline controls hidden></video>
+      <div class="showcase" data-bg="dark">
+        <div class="row showcase-tools">
+          <button type="button" class="bg-toggle">☀️ 밝은 배경</button>
+        </div>
+        <div class="showcase-stage">
+          <figure>
+            <div class="cover">
+              <img id="motionResultImg" alt="생성된 모션 표지 미리보기">
+              <video id="motionResultVideo" muted loop autoplay playsinline controls hidden></video>
+            </div>
+            <figcaption>표지 (400×600 비율)</figcaption>
+          </figure>
+          <figure class="list-card">
+            <div class="thumb">
+              <img id="motionThumbImg" alt="목록 썸네일 미리보기">
+              <video id="motionThumbVideo" muted loop autoplay playsinline hidden></video>
+            </div>
+            <strong class="work-title"></strong>
+            <span class="badge">판타지</span>
+            <figcaption>노벨피아 목록 미리보기</figcaption>
+          </figure>
+        </div>
       </div>
-      <div>
+      <div class="result-info">
         <h2>완성!</h2>
         <dl id="motionResultMeta"></dl>
         <p id="motionResultWarn" class="warn" hidden></p>
@@ -297,7 +425,22 @@
     </section>
   </main>
 
+  <details id="historySection" class="panel history" open>
+    <summary>최근 만든 표지</summary>
+    <div id="outputDirBar" class="row" style="margin: 8px 0 10px; align-items: center; gap: 8px; flex-wrap: wrap;" hidden>
+      <span class="hint" style="margin: 0;">📁 저장 폴더: <code id="outputDirText"></code></span>
+      <button id="pickOutputDirBtn" type="button">폴더 변경</button>
+      <button id="resetOutputDirBtn" type="button" hidden>기본 폴더</button>
+      <span id="outputDirStatus" class="hint" role="status" style="margin: 0;"></span>
+    </div>
+    <p id="historyStatus" class="hint" role="status"></p>
+    <ul id="historyList"></ul>
+  </details>
+
+  <script src="qr.js"></script>
   <script src="app.js"></script>
+  <script src="studio.js"></script>
   <script src="motion.js"></script>
+  <script src="livepreview.js"></script>
 </body>
 </html>

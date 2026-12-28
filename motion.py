@@ -1,10 +1,11 @@
 """이미지 1장으로 무한 반복되는 2D 모션 영상을 만듭니다.
 
-python motion.py normalize --input up.jpg --output image.png
+python motion.py normalize --input up.jpg --output image.png [--keep-alpha]
 python motion.py render --input image.png --output out.mp4 --params '{...}' [--lossless]
-                        [--end-input end.png --transition crossfade|dissolve_hold]
+                        [--end-input end.png --transition crossfade|dissolve_hold] [--overlay overlay.png]
 
-render 의 params: crop{x,y,w,h}, width, height, fps, duration, motion, effects[], intensity
+render 의 params: crop{x,y,w,h}, width, height, fps, duration, motion, effects[], intensity,
+                  color{brightness,contrast,saturation,sharpen} (선택)
 끝 이미지를 주면 시작 → 끝 → 시작으로 전환합니다 (끝 이미지는 출력 비율로 중앙 크롭).
 모든 움직임은 진행률 p(0~1)의 주기 함수라서 마지막 프레임이 첫 프레임으로 자연스럽게 이어집니다.
 """
@@ -34,8 +35,9 @@ TRANSITIONS = ["crossfade", "dissolve_hold"]
 
 
 # ---------- 업로드 이미지 정리 ----------
-def normalize(source, output):
-    """EXIF 회전 적용 + RGB 변환. 브라우저 미리보기와 좌표가 같아지도록 PNG 로 저장."""
+def normalize(source, output, keep_alpha=False):
+    """EXIF 회전 적용 + RGB 변환. 브라우저 미리보기와 좌표가 같아지도록 PNG 로 저장.
+    keep_alpha: 타이틀 로고용. 투명도를 유지하고 작은 크기도 허용."""
     Image.MAX_IMAGE_PIXELS = MAX_PIXELS
     with Image.open(source) as opened:
         if opened.format not in ("PNG", "JPEG", "WEBP", "MPO"):
@@ -43,23 +45,55 @@ def normalize(source, output):
         if opened.width * opened.height > MAX_PIXELS:
             raise ValueError("이미지가 너무 큽니다 (최대 6000만 화소).")
         image = ImageOps.exif_transpose(opened)
-        if image.mode in ("RGBA", "LA", "PA") or "transparency" in image.info:
+        if keep_alpha:
+            image = image.convert("RGBA")
+        elif image.mode in ("RGBA", "LA", "PA") or "transparency" in image.info:
             rgba = image.convert("RGBA")
             image = Image.new("RGB", rgba.size, (0, 0, 0))
             image.paste(rgba, mask=rgba.getchannel("A"))
         else:
             image = image.convert("RGB")
-    if image.width < 32 or image.height < 48:
+    if keep_alpha:
+        if image.width < 8 or image.height < 8:
+            raise ValueError("로고 이미지가 너무 작습니다 (최소 8×8).")
+        image.thumbnail((2160, 2160), Image.LANCZOS)
+    elif image.width < 32 or image.height < 48:
         raise ValueError("이미지가 너무 작습니다 (최소 32×48).")
     image.save(output, "PNG", compress_level=3)
     print(json.dumps({"width": image.width, "height": image.height}))
+
+
+# ---------- 색감 보정 ----------
+def adjust_color(image, color):
+    """BGR 이미지에 FFmpeg eq + unsharp=5:5 와 같은 방식의 보정을 적용 (영상 탭과 결과를 맞춤)."""
+    color = color or {}
+
+    def value(key, default, low, high):
+        return min(high, max(low, float(color.get(key, default))))
+
+    brightness = value("brightness", 0, -0.25, 0.25)
+    contrast = value("contrast", 1, 0.7, 1.4)
+    saturation = value("saturation", 1, 0.5, 1.6)
+    sharpen = value("sharpen", 0, 0, 1.5)
+    if (brightness, contrast, saturation, sharpen) == (0, 1, 1, 0):
+        return image
+    ycc = cv2.cvtColor(image.astype(np.float32) / 255.0, cv2.COLOR_BGR2YCrCb)
+    # eq 는 제한 범위(16~235) 휘도에 적용되므로 같은 범위로 옮겨 계산
+    y = (16 + 219 * ycc[..., 0]) / 255.0
+    y = np.clip((y - 0.5) * contrast + 0.5 + brightness, 0, 1)
+    if sharpen > 0:
+        y = np.clip(y + (y - cv2.blur(y, (5, 5))) * sharpen, 0, 1)
+    ycc[..., 0] = (y * 255.0 - 16) / 219.0
+    ycc[..., 1:] = (ycc[..., 1:] - 0.5) * saturation + 0.5
+    out = cv2.cvtColor(ycc, cv2.COLOR_YCrCb2BGR)
+    return np.clip(out * 255.0 + 0.5, 0, 255).astype(np.uint8)
 
 
 # ---------- 카메라 ----------
 class Camera:
     """크롭 영역 안에서만 움직이는 가상 카메라 (바깥 픽셀이 보이지 않음)."""
 
-    def __init__(self, image, crop, width, height, motion):
+    def __init__(self, image, crop, width, height, motion, color=None):
         self.width, self.height, self.motion = width, height, motion
         self.max_zoom = {"zoomin": 1 + ZOOM, "zoomout": 1 + ZOOM, "breath": 1 + BREATH, "pan": PAN_ZOOM,
                          "float": FLOAT_ZOOM}.get(motion, 1.0)
@@ -68,7 +102,7 @@ class Camera:
         # 원본 해상도에서 한 번에 고품질 축소/확대 (가장 크게 확대할 때 필요한 크기)
         size = (round(width * self.max_zoom), round(height * self.max_zoom))
         resized = region.resize(size, Image.LANCZOS)
-        self.source = cv2.cvtColor(np.asarray(resized), cv2.COLOR_RGB2BGR)
+        self.source = adjust_color(cv2.cvtColor(np.asarray(resized), cv2.COLOR_RGB2BGR), color)
 
     def view(self, zoom, pan=0.0, tilt=0.0):
         """zoom: 1 이면 크롭 전체. pan: -1(왼쪽 끝) ~ 1(오른쪽 끝). tilt: -1(위) ~ 1(아래)."""
@@ -567,6 +601,17 @@ class Effects:
         return draw
 
 
+# ---------- 제목 / 로고 오버레이 ----------
+def load_overlay(path, width, height):
+    """overlay.py 가 만든 투명 PNG → (BGR 색 × 알파, 1 - 알파)."""
+    with Image.open(path) as opened:
+        rgba = np.asarray(opened.convert("RGBA"), dtype=np.float32)
+    if rgba.shape[:2] != (height, width):
+        raise ValueError("오버레이 크기가 출력 해상도와 다릅니다.")
+    alpha = rgba[..., 3:] / 255.0
+    return rgba[..., 2::-1] * alpha, 1 - alpha
+
+
 # ---------- 렌더링 ----------
 def render(args):
     params = json.loads(args.params)
@@ -579,12 +624,14 @@ def render(args):
 
     Image.MAX_IMAGE_PIXELS = MAX_PIXELS
     with Image.open(args.input) as opened:
-        camera = Camera(opened.convert("RGB"), params["crop"], width, height, motion)
+        camera = Camera(opened.convert("RGB"), params["crop"], width, height, motion, params.get("color"))
     end_camera = None
     if args.end_input:  # 끝 이미지에도 같은 카메라 모션 적용
         with Image.open(args.end_input) as opened:
-            end_camera = Camera(opened.convert("RGB"), cover_crop(*opened.size), width, height, motion)
+            end_camera = Camera(opened.convert("RGB"), cover_crop(*opened.size), width, height, motion,
+                                params.get("color"))
     layers = Effects(effects, intensity, width, height, duration)
+    overlay = load_overlay(args.overlay, width, height) if args.overlay else None
 
     if args.lossless:  # GIF 원본용: 색 변환 오차가 없는 무손실 RGB
         codec = ["-c:v", "libx264rgb", "-preset", "ultrafast", "-crf", "0", "-pix_fmt", "bgr24"]
@@ -607,7 +654,10 @@ def render(args):
                 for index in range(total):
                     p = index / total
                     frame = transition_frame(camera, end_camera, args.transition, p)
-                    encoder.stdin.write(layers.apply(frame, p).tobytes())
+                    frame = layers.apply(frame, p)
+                    if overlay:  # 효과 위에 올려 제목이 가려지지 않게
+                        frame = (frame * overlay[1] + overlay[0] + 0.5).astype(np.uint8)
+                    encoder.stdin.write(frame.tobytes())
                 encoder.stdin.close()
             except OSError:
                 pass  # FFmpeg 가 먼저 종료된 경우: 아래에서 오류 내용을 보고
@@ -628,6 +678,8 @@ def main():
     parser.add_argument("--params")
     parser.add_argument("--lossless", action="store_true")
     parser.add_argument("--end-input")
+    parser.add_argument("--overlay")
+    parser.add_argument("--keep-alpha", action="store_true")
     parser.add_argument("--transition", choices=TRANSITIONS, default="crossfade")
     args = parser.parse_args()
     out_abs = os.path.abspath(args.output)
@@ -641,7 +693,7 @@ def main():
     args.output = tmp_output
     try:
         if args.command == "normalize":
-            normalize(args.input, tmp_output)
+            normalize(args.input, tmp_output, args.keep_alpha)
         else:
             render(args)
         os.replace(tmp_output, orig_output)

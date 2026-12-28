@@ -1,4 +1,4 @@
-// 노벨피아 GIF 메이커 - 로컬 서버
+// 노벨GIF - 로컬 서버
 // 영상 업로드 → ffprobe 정보 조회 → (AI 워터마크 복원) → FFmpeg 2-pass 로 GIF 생성
 const express = require('express');
 const multer = require('multer');
@@ -15,14 +15,72 @@ const ALLOW_REMOTE = process.env.ALLOW_REMOTE === '1';
 const HOST = ALLOW_REMOTE ? '0.0.0.0' : '127.0.0.1';
 const ROOT = __dirname;
 const UPLOAD_DIR = path.join(ROOT, 'uploads');
-const OUTPUT_DIR = path.join(ROOT, 'output');
+const DEFAULT_OUTPUT_DIR = path.join(ROOT, 'output');
 const TEMP_DIR = path.join(ROOT, 'temp');
+const CONFIG_PATH = path.join(ROOT, 'config.local.json');
+
+function loadLocalConfig() {
+  try {
+    if (fs.existsSync(CONFIG_PATH)) return JSON.parse(fs.readFileSync(CONFIG_PATH, 'utf8')) || {};
+  } catch { /* 손상된 설정은 기본값 사용 */ }
+  return {};
+}
+
+function saveLocalConfig(patch) {
+  const next = { ...loadLocalConfig(), ...patch };
+  const tmp = `${CONFIG_PATH}.${crypto.randomBytes(4).toString('hex')}.tmp`;
+  try {
+    fs.writeFileSync(tmp, JSON.stringify(next, null, 2), 'utf8');
+    fs.renameSync(tmp, CONFIG_PATH);
+  } catch (err) {
+    fs.rmSync(tmp, { force: true });
+    throw err;
+  }
+  return next;
+}
+
+function getOutputDir() {
+  const custom = loadLocalConfig().outputDir;
+  if (custom && typeof custom === 'string') {
+    const resolved = path.resolve(custom);
+    try {
+      fs.mkdirSync(resolved, { recursive: true });
+      fs.accessSync(resolved, fs.constants.W_OK);
+      return resolved;
+    } catch { /* 쓰기 불가면 기본 폴더로 폴백 */ }
+  }
+  fs.mkdirSync(DEFAULT_OUTPUT_DIR, { recursive: true });
+  return DEFAULT_OUTPUT_DIR;
+}
+
+// 다른 드라이브(예: G: → C:)로 이동할 때 EXDEV 오류를 안전하게 처리 (대상 드라이브에 임시 복사 후 원자적 교체)
+function moveFileSync(src, dest) {
+  try {
+    fs.renameSync(src, dest);
+  } catch (err) {
+    if (err.code !== 'EXDEV') throw err;
+    const tmp = `${dest}.${crypto.randomBytes(4).toString('hex')}.tmp`;
+    try {
+      fs.copyFileSync(src, tmp);
+      fs.renameSync(tmp, dest);
+    } catch (copyErr) {
+      fs.rmSync(tmp, { force: true });
+      throw copyErr;
+    }
+    try {
+      fs.rmSync(src, { force: true });
+    } catch (rmErr) {
+      console.error(`임시 원본 정리 실패 (무시): ${rmErr.message}`);
+    }
+  }
+}
 const MAX_UPLOAD = 200 * 1024 * 1024;
 const MAX_IMAGE_UPLOAD = 30 * 1024 * 1024;
 const ALLOWED_EXT = ['.mp4', '.webm', '.mov', '.gif'];
 const IMAGE_EXT = ['.png', '.jpg', '.jpeg', '.webp'];
 const ID_RE = /^[0-9a-f-]{36}$/;
-const OUTPUT_RE = /^[A-Za-z0-9_-]+\.(gif|mp4)$/;
+// 앱이 생성한 파일명 형식만 히스토리 조회·다운로드·삭제 대상으로 허용 (지정 폴더의 기존 파일 보호)
+const OUTPUT_RE = /^novelpia_\d{8}_\d{6}_[0-9a-f]{6}\.(gif|mp4)$/;
 
 const FPS_LIST = [10, 12, 15, 20, 24, 30, 50]; // 50 = GIF 최대(2cs 간격)
 const COLOR_LIST = [64, 128, 256];
@@ -44,9 +102,20 @@ const MP4_FPS = 30;
 const PYTHON = process.env.PYTHON || 'python';
 const INPAINT_SCRIPT = path.join(ROOT, 'inpaint.py');
 const MOTION_SCRIPT = path.join(ROOT, 'motion.py');
+const OVERLAY_SCRIPT = path.join(ROOT, 'overlay.py');
+const POSITIONS = ['top', 'middle', 'bottom'];
+const MAX_TITLE = 60;
+const HISTORY_LIMIT = 20;
+// 색감 보정: [기본값, 최소, 최대]
+const COLOR_RANGES = {
+  brightness: [0, -0.25, 0.25],
+  contrast: [1, 0.7, 1.4],
+  saturation: [1, 0.5, 1.6],
+  sharpen: [0, 0, 1.5],
+};
 const PYTHON_ENV = { ...process.env, PYTHONIOENCODING: 'utf-8' };
 
-for (const dir of [UPLOAD_DIR, OUTPUT_DIR, TEMP_DIR]) fs.mkdirSync(dir, { recursive: true });
+for (const dir of [UPLOAD_DIR, DEFAULT_OUTPUT_DIR, TEMP_DIR]) fs.mkdirSync(dir, { recursive: true });
 
 // 하루 지난 업로드/임시 파일 정리 (output 폴더는 건드리지 않음)
 function cleanOldFiles(dir, maxAgeMs = 24 * 60 * 60 * 1000) {
@@ -299,8 +368,30 @@ const seekArgs = ({ input, start, length, gif }) => (gif
   ? ['-i', input]
   : ['-ss', String(start), '-t', String(length), '-i', input]);
 
-// 원본 → (delogo) → 크롭 → (GIF 구간 자르기) → FPS → 크기
-function sourceFilters({ gif, start, end, delogos = [], crop, outW, outH, fps }) {
+// 색감 보정 값을 허용 범위로 정리. 모두 기본값이면 null
+function parseColor(input) {
+  const color = {};
+  let changed = false;
+  for (const [key, [fallback, min, max]] of Object.entries(COLOR_RANGES)) {
+    color[key] = Math.round(clamp(num(input?.[key], fallback), min, max) * 1000) / 1000;
+    if (color[key] !== fallback) changed = true;
+  }
+  return changed ? color : null;
+}
+
+function colorFilters(color) {
+  if (!color) return [];
+  const { brightness, contrast, saturation, sharpen } = color;
+  const filters = [];
+  if (brightness !== 0 || contrast !== 1 || saturation !== 1) {
+    filters.push(`eq=brightness=${brightness}:contrast=${contrast}:saturation=${saturation}`);
+  }
+  if (sharpen > 0) filters.push(`unsharp=5:5:${sharpen}:5:5:0`);
+  return filters;
+}
+
+// 원본 → (delogo) → 크롭 → (GIF 구간 자르기) → FPS → 크기 → (색감 보정)
+function sourceFilters({ gif, start, end, delogos = [], crop, outW, outH, fps, color }) {
   return [
     ...(gif ? GIF_FLATTEN : []),
     'format=yuv444p',
@@ -315,6 +406,7 @@ function sourceFilters({ gif, start, end, delogos = [], crop, outW, outH, fps })
       `fps=${fps}:round=up`,
     ] : [`fps=${fps}`]),
     scaleFilter(outW, outH),
+    ...colorFilters(color),
     'setsar=1',
   ];
 }
@@ -329,28 +421,35 @@ async function makeStage(job) {
 
 // prepared=true 이면 input 은 구간·크롭·크기가 이미 적용된 clean.mp4 (FPS 만 다시 적용)
 async function makeGif(job) {
-  const { input, streamIndex, output, prepared, boomerang, fps, colors, dither } = job;
+  const { input, streamIndex, output, prepared, boomerang, fps, colors, dither, overlay } = job;
   const chain = (prepared ? ['format=yuv444p', `fps=${fps}`, 'setsar=1'] : sourceFilters(job)).join(',');
   const palette = path.join(TEMP_DIR, `${crypto.randomUUID()}.png`);
   const tmpGif = path.join(TEMP_DIR, `${crypto.randomUUID()}.gif`);
   const seek = prepared ? ['-i', input] : seekArgs(job);
   const ditherOpt = dither === 'bayer' ? 'bayer:bayer_scale=3' : dither;
   const vSel = prepared ? '0:0' : `0:${streamIndex}`;
+  // 제목/로고 PNG 는 색이 변하지 않도록 RGB 에서 합성 (PNG 1장이 끝까지 반복됨)
+  const overlayArgs = overlay ? ['-i', overlay] : [];
+  const base = overlay
+    ? `[${vSel}]${chain},format=rgb24[pre];[pre][1:v]overlay=format=rgb`
+    : `[${vSel}]${chain}`;
+  // diff 모드는 움직이는 부분 위주라 고정된 제목/로고의 색이 빠질 수 있어 full 사용
+  const statsMode = job.gif || overlay || job.staticOverlay ? 'full' : 'diff';
   // 정재생 + 역재생. 반환점과 루프 연결부에서 같은 프레임이 두 번 나오지 않도록 역재생의 양 끝을 뺌
   // (프레임이 2개 이하면 역재생 구간이 비어 정재생만 남음)
   const graph = boomerang
-    ? `[${vSel}]${chain},split[fwd][rev];[rev]trim=start_frame=1,reverse,trim=start_frame=1,setpts=PTS-STARTPTS[rev2];`
+    ? `${base},split[fwd][rev];[rev]trim=start_frame=1,reverse,trim=start_frame=1,setpts=PTS-STARTPTS[rev2];`
       + '[fwd][rev2]concat=n=2:v=1:a=0[x]'
-    : `[${vSel}]${chain}[x]`;
+    : `${base}[x]`;
 
   try {
     // 1단계: 최적 팔레트 생성 (선택된 영상 트랙 고정)
     // GIF 입력은 장면이 뚝 바뀌는 경우가 많아, diff 모드에서 마지막 장면의 색이 빠지지 않도록 full 사용
-    await ffmpeg([...seek, '-map', vSel, '-vf', `${chain},palettegen=max_colors=${colors}:stats_mode=${job.gif ? 'full' : 'diff'}`,
+    await ffmpeg([...seek, ...overlayArgs, '-filter_complex', `${base},palettegen=max_colors=${colors}:stats_mode=${statsMode}`,
       '-frames:v', '1', '-update', '1', palette]);
     // 2단계: 팔레트를 적용해 임시 GIF 생성 후 성공 시에만 최종 위치로 이동
-    await ffmpeg([...seek, '-i', palette,
-      '-lavfi', `${graph};[x][1:v]paletteuse=dither=${ditherOpt}:diff_mode=rectangle`,
+    await ffmpeg([...seek, ...overlayArgs, '-i', palette,
+      '-lavfi', `${graph};[x][${overlay ? 2 : 1}:v]paletteuse=dither=${ditherOpt}:diff_mode=rectangle`,
       '-an', '-loop', '0', tmpGif]);
     const size = fs.statSync(tmpGif).size;
     fs.renameSync(tmpGif, output);
@@ -424,7 +523,7 @@ async function makeGifWithinTarget(job, initial, targetBytes) {
       }
     }
 
-    fs.renameSync(bestPath, finalOutput);
+    moveFileSync(bestPath, finalOutput);
     return { bytes: bestBytes, settings: bestSettings, retries };
   } finally {
     removeFiles(temps);
@@ -461,6 +560,44 @@ function removeFiles(files) {
   for (const file of files) {
     try { fs.rmSync(file, { force: true }); } catch (e) { console.error(e.message); }
   }
+}
+
+// ---------- 제목 / 로고 오버레이 ----------
+// 요청의 overlay 설정을 검사. 제목도 로고도 없으면 null
+function parseOverlay(input) {
+  const text = Array.from(String(input?.text ?? '').replace(/[\u0000-\u001f\u007f]+/g, ' ').trim())
+    .slice(0, MAX_TITLE).join('');
+  const logoId = input?.logoId || null;
+  const logo = logoId ? findImage(logoId) : null;
+  if (logoId && !logo) {
+    const err = new Error('로고 이미지를 찾을 수 없습니다. 다시 업로드해 주세요.');
+    err.status = 404;
+    throw err;
+  }
+  if (!text && !logo) return null;
+  const hex = (value, fallback) => (/^#[0-9a-fA-F]{6}$/.test(value) ? value : fallback);
+  return {
+    logo,
+    params: {
+      text,
+      textPosition: pick(input.textPosition, POSITIONS, 'bottom'),
+      fontSize: Math.round(clamp(num(input.fontSize, 36), 20, 72)),
+      textColor: hex(input.textColor, '#ffffff'),
+      strokeColor: hex(input.strokeColor, '#000000'),
+      logoPosition: pick(input.logoPosition, POSITIONS, 'top'),
+      logoWidth: Math.round(clamp(num(input.logoWidth, 70), 20, 95)),
+    },
+  };
+}
+
+// 출력 해상도의 투명 PNG 1장을 만듦. 파일은 호출한 쪽이 tempFiles 로 정리
+async function renderOverlay(overlay, width, height, tempFiles) {
+  if (!overlay) return null;
+  const output = path.join(TEMP_DIR, `${crypto.randomUUID()}_overlay.png`);
+  tempFiles.push(output);
+  await python(OVERLAY_SCRIPT, ['--output', output, '--width', String(width), '--height', String(height),
+    '--params', JSON.stringify(overlay.params), ...(overlay.logo ? ['--logo', overlay.logo] : [])], '제목/로고 합성 실패');
+  return output;
 }
 
 // ---------- 네트워크 ----------
@@ -633,6 +770,8 @@ app.post('/api/convert', async (req, res) => {
       ? boxes.map((b) => toOutputBox(b, crop, outW, outH)).filter(Boolean)
       : [];
 
+    const color = parseColor(body.color);
+    const overlayOptions = parseOverlay(body.overlay);
     const boomerang = body.boomerang === true;
     const length = (endMs - startMs) / 1000;
     if (boomerang && length * requested.fps * outW * outH * 3 > MAX_BOOMERANG_BYTES) {
@@ -640,10 +779,11 @@ app.post('/api/convert', async (req, res) => {
     }
 
     const filename = outputName('gif');
-    const output = path.join(OUTPUT_DIR, filename);
+    const output = path.join(getOutputDir(), filename);
     const targetBytes = targetMB * 1024 * 1024;
     const gif = meta.codec === 'gif';
-    let job = { input, gif, streamIndex: meta.streamIndex, output, start, end, length, delogos, crop, outW, outH, boomerang };
+    const overlay = await renderOverlay(overlayOptions, outW, outH, tempFiles);
+    let job = { input, gif, streamIndex: meta.streamIndex, output, start, end, length, delogos, crop, outW, outH, boomerang, color, overlay };
 
     // AI 복원은 한 번만 하고, 재압축은 복원된 clean.mp4 를 재사용
     if (aiBoxes.length) {
@@ -676,10 +816,12 @@ app.post('/api/convert', async (req, res) => {
       watermarkMode: watermarkCount ? mode : 'none',
       watermarkCount,
       boomerang,
+      colorAdjusted: Boolean(color),
+      overlayApplied: Boolean(overlay),
     });
   } catch (err) {
     console.error(err.message);
-    res.status(500).json({ error: err.message });
+    res.status(err.status || 500).json({ error: err.message });
   } finally {
     removeFiles(tempFiles);
   }
@@ -709,8 +851,9 @@ app.post('/api/upload-image', receiveImage, async (req, res) => {
   if (!req.file) return res.status(400).json({ error: '업로드된 파일이 없습니다.' });
   const id = crypto.randomUUID();
   try {
-    // 회전 정보 적용 + PNG 로 통일 (화면 좌표와 처리 좌표를 일치시킴)
-    const out = await python(MOTION_SCRIPT, ['normalize', '--input', req.file.path, '--output', imagePath(id)], '이미지 처리 실패');
+    // 회전 정보 적용 + PNG 로 통일 (화면 좌표와 처리 좌표를 일치시킴). 타이틀 로고는 투명도 유지
+    const out = await python(MOTION_SCRIPT, ['normalize', '--input', req.file.path, '--output', imagePath(id),
+      ...(req.query.purpose === 'logo' ? ['--keep-alpha'] : [])], '이미지 처리 실패');
     const { width, height } = JSON.parse(out);
     res.json({ id, width, height, size: req.file.size, previewUrl: `/api/image/${id}` });
   } catch (err) {
@@ -757,15 +900,20 @@ app.post('/api/motion', async (req, res) => {
     const crop = safeCrop(body.crop, header.readUInt32BE(16), header.readUInt32BE(20));
     const [width, height] = outputSize(pick(body.size, SIZE_LIST, '400x600'), crop);
 
+    const color = parseColor(body.color);
+    const overlayOptions = parseOverlay(body.overlay);
+
     const filename = outputName(format);
-    const output = path.join(OUTPUT_DIR, filename);
+    const output = path.join(getOutputDir(), filename);
     const fps = format === 'mp4' ? Math.max(MP4_FPS, requested.fps) : requested.fps;
     const rendered = path.join(TEMP_DIR, `${crypto.randomUUID()}_motion.mp4`);
     tempFiles.push(rendered);
-    const params = { crop, width, height, fps, duration, motion, effects: [...new Set(effects)], intensity };
+    const params = { crop, width, height, fps, duration, motion, effects: [...new Set(effects)], intensity, color };
+    const overlay = await renderOverlay(overlayOptions, width, height, tempFiles);
     await python(MOTION_SCRIPT, ['render', '--input', input, '--output', rendered,
       '--params', JSON.stringify(params), ...(format === 'gif' ? ['--lossless'] : []),
-      ...(endInput ? ['--end-input', endInput, '--transition', transition] : [])], '모션 생성 실패');
+      ...(endInput ? ['--end-input', endInput, '--transition', transition] : []),
+      ...(overlay ? ['--overlay', overlay] : [])], '모션 생성 실패');
 
     const result = {
       filename,
@@ -780,26 +928,130 @@ app.post('/api/motion', async (req, res) => {
       intensity,
       crop,
       transition: endInput ? transition : null,
+      colorAdjusted: Boolean(color),
+      overlayApplied: Boolean(overlay),
     };
     if (format === 'mp4') {
-      fs.renameSync(rendered, output);
+      moveFileSync(rendered, output);
       return res.json({ ...result, fps, bytes: fs.statSync(output).size });
     }
     const targetBytes = targetMB * 1024 * 1024;
     const { bytes, settings, retries } = await makeGifWithinTarget(
-      { input: rendered, output, prepared: true }, requested, targetBytes);
+      { input: rendered, output, prepared: true, staticOverlay: Boolean(overlay) }, requested, targetBytes);
     res.json({ ...result, bytes, requested, settings, retries, targetMB, targetMet: !targetBytes || bytes <= targetBytes });
   } catch (err) {
     console.error(err.message);
-    res.status(500).json({ error: err.message });
+    res.status(err.status || 500).json({ error: err.message });
   } finally {
     removeFiles(tempFiles);
   }
 });
 
+// ---------- 저장 폴더 설정 (로컬 PC 접속 전용) ----------
+function isLocalClient(req) {
+  const ip = (req.socket?.remoteAddress || '').replace(/^::ffff:/, '');
+  return ip === '127.0.0.1' || ip === '::1';
+}
+
+app.get('/api/settings/output-dir', (req, res) => {
+  const outputDir = getOutputDir();
+  res.json({
+    outputDir,
+    defaultOutputDir: DEFAULT_OUTPUT_DIR,
+    isDefault: path.resolve(outputDir) === path.resolve(DEFAULT_OUTPUT_DIR),
+    canChange: isLocalClient(req) && process.platform === 'win32',
+  });
+});
+
+app.post('/api/settings/output-dir', (req, res) => {
+  if (!isLocalClient(req)) return res.status(403).json({ error: '저장 폴더 변경은 PC 에서 직접 접속했을 때만 가능합니다.' });
+  const body = req.body || {};
+  if (body.reset) {
+    saveLocalConfig({ outputDir: null });
+    return res.json({ outputDir: getOutputDir(), isDefault: true });
+  }
+  const raw = typeof body.path === 'string' ? body.path.trim() : '';
+  if (!raw) return res.status(400).json({ error: '폴더 경로를 입력해 주세요.' });
+  const resolved = path.resolve(raw);
+  try {
+    fs.mkdirSync(resolved, { recursive: true });
+    fs.accessSync(resolved, fs.constants.W_OK);
+  } catch {
+    return res.status(400).json({ error: '해당 폴더에 저장할 수 없습니다. 경로와 권한을 확인해 주세요.' });
+  }
+  try {
+    saveLocalConfig({ outputDir: resolved });
+  } catch (err) {
+    console.error(err.message);
+    return res.status(500).json({ error: '설정을 저장할 수 없습니다.' });
+  }
+  res.json({ outputDir: resolved, isDefault: resolved === path.resolve(DEFAULT_OUTPUT_DIR) });
+});
+
+app.post('/api/settings/pick-output-dir', (req, res) => {
+  if (!isLocalClient(req)) return res.status(403).json({ error: '폴더 선택은 PC 에서 직접 접속했을 때만 가능합니다.' });
+  if (process.platform !== 'win32') return res.status(400).json({ error: 'Windows 에서만 지원합니다.' });
+  // 경로에 특수문자/따옴표가 있어도 안전하도록 환경변수로 전달
+  const psScript = 'Add-Type -AssemblyName System.Windows.Forms; $f = New-Object System.Windows.Forms.FolderBrowserDialog; $f.Description = "노벨GIF 저장 폴더를 선택하세요"; if ($env:INIT_DIR) { $f.SelectedPath = $env:INIT_DIR }; $f.ShowNewFolderButton = $true; if ($f.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8; Write-Output $f.SelectedPath }';
+  execFile('powershell', ['-NoProfile', '-STA', '-Command', psScript],
+    { windowsHide: false, timeout: 120000, env: { ...process.env, INIT_DIR: getOutputDir() } },
+    (err, stdout) => {
+      if (err) return res.status(500).json({ error: '폴더 선택 창을 열지 못했습니다.' });
+      const picked = stdout.trim();
+      if (!picked) return res.json({ cancelled: true, outputDir: getOutputDir() });
+      const resolved = path.resolve(picked);
+      try {
+        fs.mkdirSync(resolved, { recursive: true });
+        fs.accessSync(resolved, fs.constants.W_OK);
+        saveLocalConfig({ outputDir: resolved });
+      } catch (saveErr) {
+        console.error(saveErr.message);
+        return res.status(400).json({ error: '선택한 폴더에 저장할 수 없습니다.' });
+      }
+      res.json({ cancelled: false, outputDir: resolved, isDefault: resolved === path.resolve(DEFAULT_OUTPUT_DIR) });
+    });
+});
+
+// ---------- 최근 만든 표지 ----------
+app.get('/api/history', (req, res) => {
+  const dir = getOutputDir();
+  const items = [];
+  for (const filename of fs.readdirSync(dir)) {
+    if (!OUTPUT_RE.test(filename)) continue;
+    try {
+      const stat = fs.statSync(path.join(dir, filename));
+      if (!stat.isFile()) continue;
+      items.push({
+        filename,
+        url: `/api/output/${filename}`,
+        downloadUrl: `/api/download/${filename}`,
+        bytes: stat.size,
+        mtimeMs: stat.mtimeMs,
+        type: path.extname(filename).slice(1),
+      });
+    } catch { /* 방금 지워진 파일은 건너뜀 */ }
+  }
+  items.sort((a, b) => b.mtimeMs - a.mtimeMs);
+  res.json({ items: items.slice(0, HISTORY_LIMIT), outputDir: dir });
+});
+
+app.delete('/api/output/:filename', (req, res) => {
+  if (!isLocalClient(req)) return res.status(403).json({ error: '파일 삭제는 PC 에서 직접 접속했을 때만 가능합니다.' });
+  const { filename } = req.params;
+  if (!OUTPUT_RE.test(filename)) return res.status(404).json({ error: '파일이 없습니다.' });
+  try {
+    fs.unlinkSync(path.join(getOutputDir(), filename));
+  } catch (err) {
+    if (err.code === 'ENOENT') return res.status(404).json({ error: '파일이 없습니다.' });
+    console.error(err.message);
+    return res.status(500).json({ error: '파일을 삭제할 수 없습니다. 다른 프로그램에서 사용 중인지 확인하세요.' });
+  }
+  res.json({ ok: true });
+});
+
 function sendOutput(req, res, download) {
   const { filename } = req.params;
-  const file = path.join(OUTPUT_DIR, filename);
+  const file = path.join(getOutputDir(), filename);
   if (!OUTPUT_RE.test(filename) || !fs.existsSync(file)) return res.status(404).json({ error: '파일이 없습니다.' });
   if (download) res.download(file, filename, { dotfiles: 'allow' });
   else res.sendFile(file, { dotfiles: 'allow' });
@@ -809,7 +1061,7 @@ app.get('/api/download/:filename', (req, res) => sendOutput(req, res, true));
 
 app.post('/api/open-output', (req, res) => {
   if (process.platform !== 'win32') return res.status(400).json({ error: 'Windows 에서만 지원합니다.' });
-  const child = spawn('explorer', [OUTPUT_DIR], { detached: true, stdio: 'ignore' });
+  const child = spawn('explorer', [getOutputDir()], { detached: true, stdio: 'ignore' });
   let replied = false;
   child.once('spawn', () => {
     child.unref();
@@ -863,7 +1115,7 @@ app.listen(PORT, HOST, (err) => {
     process.exitCode = 1;
     return;
   }
-  console.log(`노벨피아 GIF 메이커 실행 중: http://localhost:${PORT}`);
+  console.log(`노벨GIF 실행 중: http://localhost:${PORT}`);
   if (ALLOW_REMOTE) {
     const { lanUrls, tailscaleUrls } = remoteUrls();
     console.log('\n======== 📱 모바일 접속 주소 ========');

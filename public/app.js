@@ -1,4 +1,4 @@
-// 노벨피아 GIF 메이커 - 화면 동작
+// 노벨GIF - 화면 동작
 // 모든 좌표(crop, wms)는 "원본 영상 픽셀" 기준으로 저장하고, 화면에는 %로 그립니다.
 const $ = (id) => document.getElementById(id);
 const video = $('video');
@@ -517,7 +517,21 @@ function showRemoteInfo({ lanUrls = [], tailscaleUrls = [] }) {
       button.textContent = (await copyText(url)) ? '✅ 복사됨' : '길게 눌러 복사';
       setTimeout(() => { button.textContent = '복사'; }, 2000);
     });
-    row.append(name, code, button);
+    // 휴대폰 카메라로 스캔할 수 있는 QR (외부 서비스 없이 브라우저에서 생성)
+    const qrButton = document.createElement('button');
+    qrButton.type = 'button';
+    qrButton.textContent = 'QR 보기';
+    qrButton.setAttribute('aria-expanded', 'false');
+    const qr = document.createElement('div');
+    qr.className = 'qr';
+    qr.hidden = true;
+    qrButton.addEventListener('click', () => {
+      if (!qr.firstChild) qr.appendChild(qrSvg(url));
+      qr.hidden = !qr.hidden;
+      qrButton.textContent = qr.hidden ? 'QR 보기' : 'QR 닫기';
+      qrButton.setAttribute('aria-expanded', String(!qr.hidden));
+    });
+    row.append(name, code, button, qrButton, qr);
     return row;
   });
   if (!entries.length) {
@@ -620,6 +634,8 @@ function setBusy(value) {
   $('imageInput').disabled = value;
   $('endImageInput').disabled = value;
   $('endImageRemove').disabled = value;
+  $('logoInput').disabled = value;
+  $('logoRemove').disabled = value;
 }
 
 function formatBytes(bytes) {
@@ -644,6 +660,8 @@ $('convertBtn').addEventListener('click', async () => {
   const timer = setInterval(showElapsed, 1000);
 
   try {
+    // 전/후 비교용: 워터마크를 지우기 전 화면을 미리 저장
+    const beforeDataUrl = mode === 'none' ? null : await captureBefore();
     const res = await fetch('/api/convert', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -660,12 +678,13 @@ $('convertBtn').addEventListener('click', async () => {
         dither: $('dither').value,
         targetMB: Number($('targetMB').value),
         boomerang: $('boomerang').checked,
+        ...styleOptions(),
       }),
     });
     const data = await res.json();
     if (!res.ok) throw new Error(data.error);
     status.textContent = '✅ 완료';
-    showResult(data);
+    showResult(data, beforeDataUrl);
   } catch (err) {
     status.textContent = `⚠ ${err.message}`;
   } finally {
@@ -691,9 +710,12 @@ function compressionText(data) {
   return data.targetMB ? '불필요 (첫 변환이 목표 이하)' : '사용 안 함';
 }
 
-function showResult(data) {
+function showResult(data, beforeDataUrl) {
   const s = data.settings;
   $('resultImg').src = data.url;
+  $('resultThumb').src = data.url;
+  setCompare(data.watermarkCount ? beforeDataUrl : null);
+  setWorkTitle($('result'));
   $('downloadLink').href = data.downloadUrl;
 
   fillMeta($('resultMeta'), [
@@ -706,6 +728,7 @@ function showResult(data) {
     ['워터마크', data.watermarkCount
       ? `${WM_LABELS[data.watermarkMode]} · ${data.watermarkCount}개`
       : '적용 안 함'],
+    ['꾸미기', decorationText(data)],
     ['파일명', data.filename],
   ]);
 
@@ -714,6 +737,7 @@ function showResult(data) {
     `⚠ 목표 ${data.targetMB}MB 이하로 줄이지 못했습니다. 구간을 짧게 하거나 해상도를 낮춰 보세요.`;
   $('result').hidden = false;
   $('result').scrollIntoView({ behavior: 'smooth' });
+  loadHistory();
 }
 
 async function openOutputFolder(status) {
