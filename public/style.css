@@ -82,7 +82,7 @@ button, .button {
 button:hover:not(:disabled), .button:hover { border-color: var(--accent); }
 button:disabled { opacity: 0.45; cursor: not-allowed; }
 .primary { background: var(--accent); border-color: var(--accent); font-weight: 700; }
-#convertBtn, #motionBtn, #aiBtn { width: 100%; padding: 12px; }
+#convertBtn, #motionBtn { width: 100%; padding: 12px; }
 
 header { flex-wrap: wrap; }
 header .system { margin-left: auto; font-size: 12px; }
@@ -297,14 +297,6 @@ main > aside { align-self: stretch; }
 #historyList li { cursor: pointer; }
 #historyList li:hover img, #historyList li:hover video { outline: 2px solid var(--accent); }
 
-/* AI 프롬프트 생성 */
-#aiSourceImage { display: block; width: auto; max-width: 100%; height: min(560px, calc(100vh - 280px)); min-height: 260px; margin: 0 auto; aspect-ratio: 2 / 3; object-fit: cover; border-radius: 8px; }
-textarea { width: 100%; margin-top: 4px; padding: 7px 9px; background: var(--bg); color: var(--text); border: 1px solid var(--line); border-radius: 7px; font: inherit; resize: vertical; }
-input[type="password"] { width: 100%; margin-top: 4px; padding: 7px 9px; background: var(--bg); color: var(--text); border: 1px solid var(--line); border-radius: 7px; font: inherit; }
-#aiProgress { width: 100%; margin-top: 8px; accent-color: var(--accent); }
-#aiKeyBox a { color: var(--accent); }
-.use-video { margin-bottom: 10px; padding: 11px 16px; }
-
 /* 휴대폰 화면 */
 @media (max-width: 720px) {
   header { gap: 6px; padding: 12px 14px; }
@@ -314,7 +306,7 @@ input[type="password"] { width: 100%; margin-top: 4px; padding: 7px 9px; backgro
   .panel.top-result { margin: 10px 10px 0; padding-top: 64px; }
   .top-result .showcase figure:first-child { width: 100%; }
   .image-inputs.compact { grid-template-columns: 1fr; }
-  input[type="text"], input[type="file"], input[type="password"], textarea { min-height: 44px; font-size: 16px; }
+  input[type="text"], input[type="file"] { min-height: 44px; font-size: 16px; }
   input[type="color"] { height: 44px; }
   .tabs { padding: 10px 10px 0; }
   .tabs button { flex: 1; padding: 10px 6px; }

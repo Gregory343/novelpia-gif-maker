@@ -255,8 +255,8 @@ $('genrePresets').addEventListener('click', (e) => {
     }
   }
 
-  $('liveBtn').addEventListener('click', () => {
-    running = !running;
+  function setRunning(on) {
+    running = Boolean(on);
     if (rafId !== null) {
       cancelAnimationFrame(rafId);
       rafId = null;
@@ -266,5 +266,26 @@ $('genrePresets').addEventListener('click', (e) => {
     $('liveBtn').textContent = running ? '⏹ 미리보기 끄기' : '▶ 효과 미리보기';
     $('liveBtn').setAttribute('aria-pressed', String(running));
     if (running) rafId = requestAnimationFrame(frame);
+  }
+
+  function autoStartPreview() {
+    if (!imgMeta || running) return;
+    setRunning(true);
+  }
+
+  $('liveBtn').addEventListener('click', () => setRunning(!running));
+
+  // 효과·장르 프리셋·카메라 모션·강도·전환 방식을 고르면 버튼 누를 필요 없이 즉시 실시간 미리보기 시작
+  $('effects')?.addEventListener('change', autoStartPreview);
+  $('genrePresets')?.addEventListener('click', (e) => {
+    if (e.target.closest('button[data-genre]')) autoStartPreview();
+  });
+  for (const id of ['motionType', 'intensity', 'transition', 'motionDuration', 'motionDurationNum']) {
+    $(id)?.addEventListener('change', autoStartPreview);
+  }
+  sourceImage.addEventListener('load', () => {
+    if (imgMeta && (selectedEffects().length || $('motionType').value !== 'none' || endImage)) {
+      setRunning(true);
+    }
   });
 })();
