@@ -413,18 +413,19 @@ function sourceFilters({ gif, start, end, delogos = [], crop, outW, outH, fps, c
   ];
 }
 
-// AI 복원용 중간 영상: 구간·크롭·FPS·크기를 미리 적용 (색 변환 오차가 없도록 무손실 RGB)
+// AI 복원 / 영상 연출용 중간 영상: 구간·(delogo)·크롭·FPS·크기·색감을 미리 적용 (색 변환 오차가 없도록 무손실 RGB)
 async function makeStage(job) {
   const { streamIndex, output } = job;
-  const chain = sourceFilters({ ...job, delogos: [] }).join(',');
+  const chain = sourceFilters(job).join(',');
   await ffmpeg([...seekArgs(job), '-map', `0:${streamIndex}`,
     '-vf', chain, '-an', '-c:v', 'libx264rgb', '-preset', 'ultrafast', '-crf', '0', '-pix_fmt', 'bgr24', output]);
 }
 
 // prepared=true 이면 input 은 구간·크롭·크기가 이미 적용된 clean.mp4 (FPS 만 다시 적용)
 async function makeGif(job) {
-  const { input, streamIndex, output, prepared, boomerang, fps, colors, dither, overlay } = job;
-  const chain = (prepared ? ['format=yuv444p', `fps=${fps}`, 'setsar=1'] : sourceFilters(job)).join(',');
+  const { input, streamIndex, output, prepared, gif, boomerang, fps, colors, dither, overlay } = job;
+  const fpsFilter = gif ? `fps=${fps}:round=up` : `fps=${fps}`;
+  const chain = (prepared ? ['format=yuv444p', fpsFilter, 'setsar=1'] : sourceFilters(job)).join(',');
   const palette = path.join(TEMP_DIR, `${crypto.randomUUID()}.png`);
   const tmpGif = path.join(TEMP_DIR, `${crypto.randomUUID()}.gif`);
   const seek = prepared ? ['-i', input] : seekArgs(job);
@@ -783,6 +784,17 @@ app.post('/api/convert', async (req, res) => {
       ? boxes.map((b) => toOutputBox(b, crop, outW, outH)).filter(Boolean)
       : [];
 
+    // 영상 연출 (선택). 아무것도 고르지 않으면 기존 변환 경로를 그대로 사용
+    const motion = body.motion ?? 'none';
+    const rawEffects = body.effects ?? [];
+    const intensity = body.intensity ?? 'medium';
+    if (!MOTIONS.includes(motion) || !Array.isArray(rawEffects) || !rawEffects.every((e) => EFFECTS.includes(e))
+      || !INTENSITIES.includes(intensity)) {
+      return res.status(400).json({ error: '모션 설정이 올바르지 않습니다.' });
+    }
+    const effects = [...new Set(rawEffects)];
+    const hasVideoFx = motion !== 'none' || effects.length > 0;
+
     const color = parseColor(body.color);
     const overlayOptions = parseOverlay(body.overlay);
     const boomerang = body.boomerang === true;
@@ -805,7 +817,23 @@ app.post('/api/convert', async (req, res) => {
       tempFiles.push(stage, clean);
       await makeStage({ ...job, output: stage, fps: requested.fps });
       await inpaint(stage, clean, mode, aiBoxes);
+      removeFiles([stage]); // 이미 소비한 중간 파일 즉시 정리
       job = { ...job, input: clean, prepared: true };
+    }
+    // 카메라 모션·효과도 한 번만 합성하고, 재압축은 fx.mp4 를 재사용
+    if (hasVideoFx) {
+      let source = job.input;
+      if (!job.prepared) {
+        source = path.join(TEMP_DIR, `${crypto.randomUUID()}_stage.mp4`);
+        tempFiles.push(source);
+        await makeStage({ ...job, output: source, fps: requested.fps });
+      }
+      const fx = path.join(TEMP_DIR, `${crypto.randomUUID()}_fx.mp4`);
+      tempFiles.push(fx);
+      await python(MOTION_SCRIPT, ['apply-video', '--input', source, '--output', fx,
+        '--params', JSON.stringify({ motion, effects, intensity })], '영상 연출 실패');
+      removeFiles([source]); // 이미 소비한 입력 중간 파일 즉시 정리
+      job = { ...job, input: fx, prepared: true };
     }
     const watermarkCount = aiBoxes.length || delogos.length;
 
@@ -829,6 +857,9 @@ app.post('/api/convert', async (req, res) => {
       watermarkMode: watermarkCount ? mode : 'none',
       watermarkCount,
       boomerang,
+      motion,
+      effects,
+      intensity,
       colorAdjusted: Boolean(color),
       overlayApplied: Boolean(overlay),
     });

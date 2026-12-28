@@ -1,4 +1,4 @@
-// 탭 2: 장르별 연출 세트 + 크롭 상자 위의 가벼운 캔버스 미리보기.
+// 탭 1·2: 장르별 연출 세트 + 크롭 상자 위의 가벼운 캔버스 미리보기.
 // 완성본(motion.py)을 흉내 낸 것으로, 입자 모양과 위치는 완전히 같지 않습니다.
 
 // ---------- 장르별 원클릭 연출 ----------
@@ -23,6 +23,33 @@ $('genrePresets').addEventListener('click', (e) => {
   updateMotionCompat();
 });
 
+// ---------- 영상 탭: 적용 중 배지 · 초기화 ----------
+function updateVideoFx() {
+  const { motion, effects } = videoFxValues();
+  const parts = [
+    ...(motion !== 'none' ? [MOTION_LABELS[motion]] : []),
+    ...(effects.length ? [`${effects.length}개 효과`] : []),
+  ];
+  $('videoFxBadge').textContent = parts.length ? `적용 중: ${parts.join(' · ')}` : '';
+  $('videoFxBadge').hidden = $('videoFxReset').hidden = !parts.length;
+  updateCompat();
+}
+function setVideoFx({ motion, effects, intensity }) {
+  $('videoMotion').value = motion;
+  $('videoIntensity').value = intensity;
+  for (const box of $('videoEffects').querySelectorAll('input')) box.checked = effects.includes(box.value);
+  // change 이벤트를 보내 배지와 미리보기를 함께 갱신
+  $('videoMotion').dispatchEvent(new Event('change', { bubbles: true }));
+}
+$('videoGenrePresets').addEventListener('click', (e) => {
+  const genre = GENRES[e.target.dataset.genre];
+  if (genre) setVideoFx(genre);
+});
+$('videoFxReset').addEventListener('click', (e) => {
+  e.preventDefault(); // summary 안의 버튼이라 패널이 여닫히지 않게
+  setVideoFx({ motion: 'none', effects: [], intensity: 'medium' });
+});
+
 // ---------- 실시간 미리보기 ----------
 (() => {
   const base = $('liveBase');
@@ -32,7 +59,13 @@ $('genrePresets').addEventListener('click', (e) => {
   base.width = fx.width = W;
   base.height = fx.height = H;
   const bg = base.getContext('2d');
-  const ctx = fx.getContext('2d');
+  const imageCtx = fx.getContext('2d');
+  const videoFx = $('videoLiveFx');
+  videoFx.width = W;
+  videoFx.height = H;
+  const videoCtx = videoFx.getContext('2d');
+  let ctx = imageCtx; // 지금 효과를 그리는 캔버스
+  let loopSeconds = 4;
   const TAU = Math.PI * 2;
   const ZOOM = {
     zoomin: 1.12, zoomout: 1.12, breath: 1.06, pan: 1.12, float: 1.07,
@@ -159,7 +192,7 @@ $('genrePresets').addEventListener('click', (e) => {
       });
     },
     lightning(t, p, k) {
-      const since = (p - 0.45) * duration();
+      const since = (p - 0.45) * loopSeconds;
       const pulse = (s) => (s >= 0 && s < 0.45 ? Math.exp(-s / 0.11) : 0);
       const level = Math.max(pulse(since), 0.8 * pulse(since - 0.3));
       if (!level) return;
@@ -194,6 +227,20 @@ $('genrePresets').addEventListener('click', (e) => {
   };
   // motion.py 와 같은 합성 순서
   const ORDER = ['glow', 'mist', 'sweep', 'aura', 'snow', 'petals', 'embers', 'sparkle', 'rain', 'bokeh', 'lightning', 'droplets'];
+
+  function paintEffects(target, selected, intensity, seconds, now) {
+    ctx = target;
+    loopSeconds = seconds;
+    const t = (now / 1000) % seconds;
+    const p = t / seconds;
+    ctx.clearRect(0, 0, W, H);
+    for (const name of ORDER) {
+      if (!selected.includes(name)) continue;
+      ctx.save();
+      EFFECT_DRAW[name](t, p, AMOUNT[intensity]);
+      ctx.restore();
+    }
+  }
 
   // 크롭 영역 area 를 zoom/pan/tilt 로 그림
   function drawView(image, area, zoom, pan, tilt, alpha, angle = 0) {
@@ -273,16 +320,36 @@ $('genrePresets').addEventListener('click', (e) => {
       }
     }
 
-    ctx.clearRect(0, 0, W, H);
-    const selected = selectedEffects();
-    const strength = AMOUNT[$('intensity').value];
-    for (const name of ORDER) {
-      if (!selected.includes(name)) continue;
-      ctx.save();
-      EFFECT_DRAW[name](t, p, strength);
-      ctx.restore();
+    paintEffects(imageCtx, selectedEffects(), $('intensity').value, seconds, now);
+  }
+
+  // ---------- 영상 탭 미리보기: 효과를 1개 이상 고른 동안만 동작 ----------
+  let videoRafId = null;
+  function videoFrame(now) {
+    videoRafId = requestAnimationFrame(videoFrame);
+    if ($('videoTab').hidden || !meta) return;
+    const { effects, intensity } = videoFxValues();
+    paintEffects(videoCtx, effects, intensity, Math.max(0.1, end - start), now);
+  }
+  function syncVideoPreview() {
+    const on = !$('videoTab').hidden && videoFxValues().effects.length > 0;
+    videoFx.hidden = !on;
+    if (on && videoRafId === null) videoRafId = requestAnimationFrame(videoFrame);
+    if (!on && videoRafId !== null) {
+      cancelAnimationFrame(videoRafId);
+      videoRafId = null;
     }
   }
+  $('tabVideo')?.addEventListener('click', syncVideoPreview);
+  $('tabImage')?.addEventListener('click', syncVideoPreview);
+  for (const id of ['videoMotion', 'videoEffects', 'videoIntensity']) {
+    $(id).addEventListener('change', () => {
+      updateVideoFx();
+      syncVideoPreview();
+    });
+  }
+  updateVideoFx(); // 새로고침 시 브라우저가 선택을 복원해도 반영
+  syncVideoPreview();
 
   function setRunning(on) {
     running = Boolean(on);

@@ -442,6 +442,9 @@ function updateCompat() {
   checkHardware(all, width);
   checkWatermarkMode(all, width, mode);
   checkGif(all, width, Number($('targetMB').value), end - start);
+  if (Number($('targetMB').value) && $('videoMotion').value !== 'none') {
+    all.lines.push('참고: 카메라 모션은 모든 픽셀이 바뀌어 GIF 용량이 커지므로, 목표 용량을 넘으면 색상 → FPS 순으로 낮아집니다.');
+  }
   if (Number($('fps').value) >= 30) all.add('warn', HIGH_FPS_NOTE);
   if (all.level === 'ok') all.lines.unshift('이 PC 에서 무리 없이 만들 수 있는 설정입니다.');
   showVerdict($('sizeCompat'), all);
@@ -630,6 +633,13 @@ for (const [prefix, setter] of [['start', setStart], ['end', setEnd]]) {
 $('setStartBtn').addEventListener('click', () => meta && setStart(video.currentTime));
 $('setEndBtn').addEventListener('click', () => meta && setEnd(video.currentTime));
 
+// ---------- 영상 연출 (모션 · 이펙트) ----------
+const videoFxValues = () => ({
+  motion: $('videoMotion').value,
+  effects: [...$('videoEffects').querySelectorAll('input:checked')].map((el) => el.value),
+  intensity: $('videoIntensity').value,
+});
+
 // ---------- 변환 ----------
 function setBusy(value) {
   busy = value;
@@ -683,6 +693,7 @@ $('convertBtn').addEventListener('click', async () => {
         dither: $('dither').value,
         targetMB: Number($('targetMB').value),
         boomerang: $('boomerang').checked,
+        ...videoFxValues(),
         ...styleOptions(),
       }),
     });
@@ -723,6 +734,8 @@ function showResult(data, beforeDataUrl) {
     ['구간', `${data.startTime.toFixed(2)} ~ ${data.endTime.toFixed(2)}초`],
     ['설정', `${s.fps}FPS · ${s.colors}색 · 디더링 ${s.dither}`],
     ['루프', data.boomerang ? '왕복(부메랑) 루프' : '일반 반복'],
+    ...(data.motion !== 'none' ? [['모션', MOTION_LABELS[data.motion]]] : []),
+    ...(data.effects.length ? [['효과', data.effects.map((e) => EFFECT_LABELS[e]).join(', ')]] : []),
     ['자동 압축', compressionText(data)],
     ['워터마크', data.watermarkCount
       ? `${WM_LABELS[data.watermarkMode]} · ${data.watermarkCount}개`

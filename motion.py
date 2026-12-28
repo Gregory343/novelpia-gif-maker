@@ -3,6 +3,8 @@
 python motion.py normalize --input up.jpg --output image.png [--keep-alpha]
 python motion.py render --input image.png --output out.mp4 --params '{...}' [--lossless]
                         [--end-input end.png --transition crossfade|dissolve_hold] [--overlay overlay.png]
+python motion.py apply-video --input in.mp4 --output out.mp4 --params '{"motion":..,"effects":[..],"intensity":..}'
+    (영상 탭: 크롭·크기·FPS 가 이미 적용된 영상 위에 카메라 모션과 효과를 합성해 무손실 RGB 로 저장)
 
 render 의 params: crop{x,y,w,h}, width, height, fps, duration, motion, effects[], intensity,
                   color{brightness,contrast,saturation,sharpen} (선택)
@@ -34,6 +36,7 @@ INTENSITY = {"low": 0.5, "medium": 1.0, "high": 1.8}
 MOTIONS = ["none", "zoomin", "zoomout", "breath", "pan", "float", "tilt", "orbit", "sway", "shake", "heartbeat"]
 EFFECTS = ["sparkle", "snow", "petals", "embers", "sweep", "rain", "lightning", "mist", "aura", "glow", "bokeh", "droplets"]
 TRANSITIONS = ["crossfade", "dissolve_hold"]
+LOSSLESS_CODEC = ["-c:v", "libx264rgb", "-preset", "ultrafast", "-crf", "0", "-pix_fmt", "bgr24"]
 
 
 # ---------- 업로드 이미지 정리 ----------
@@ -167,6 +170,27 @@ class Camera:
         if self.motion == "zoomout":
             progress = 1 - progress
         return 1 + ZOOM * progress
+
+
+class VideoCamera(Camera):
+    """영상 탭용 카메라: 출력 크기의 프레임 한 장마다 같은 주기 함수의 zoom/pan/tilt/angle 을 적용."""
+
+    def __init__(self, width, height, motion):
+        self.width, self.height, self.motion = width, height, motion
+        self.source = None
+
+    def apply(self, image, p):
+        if self.motion == "none":
+            return image
+        self.source = image
+        if self.motion in ("zoomin", "zoomout"):
+            # 화면이 계속 움직이므로 디졸브(잔상) 대신, 천천히 확대한 뒤 마지막 구간에서 부드럽게 되돌아와 루프를 연결
+            rise = p / (1 - FADE) if p < 1 - FADE else (1 - p) / FADE
+            progress = (1 - math.cos(math.pi * rise)) / 2
+            if self.motion == "zoomout":
+                progress = 1 - progress
+            return self.view(1 + ZOOM * progress)
+        return self.frame(p)
 
 
 # ---------- 시작/끝 이미지 전환 ----------
@@ -664,29 +688,38 @@ def render(args):
     overlay = load_overlay(args.overlay, width, height) if args.overlay else None
 
     if args.lossless:  # GIF 원본용: 색 변환 오차가 없는 무손실 RGB
-        codec = ["-c:v", "libx264rgb", "-preset", "ultrafast", "-crf", "0", "-pix_fmt", "bgr24"]
+        codec = LOSSLESS_CODEC
     else:
         codec = ["-vf", "scale=out_color_matrix=bt709:out_range=tv,format=yuv420p",
                  "-c:v", "libx264", "-preset", "medium", "-crf", "16",
                  "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709",
                  "-movflags", "+faststart"]
 
+    def frames():
+        for index in range(total):
+            p = index / total
+            frame = transition_frame(camera, end_camera, args.transition, p)
+            frame = layers.apply(frame, p)
+            if overlay:  # 효과 위에 올려 제목이 가려지지 않게
+                frame = (frame * overlay[1] + overlay[0] + 0.5).astype(np.uint8)
+            yield frame
+
+    encode(args.output, width, height, fps, codec, frames())
+
+
+def encode(output, width, height, fps, codec, frames):
+    """BGR 프레임들을 FFmpeg 파이프로 인코딩."""
     encoder = None
     with tempfile.TemporaryFile() as log:
         try:
             encoder = subprocess.Popen(
                 ["ffmpeg", "-hide_banner", "-loglevel", "error",
                  "-f", "rawvideo", "-pix_fmt", "bgr24", "-s", f"{width}x{height}", "-r", str(fps), "-i", "-",
-                 *codec, "-an", "-y", args.output],
+                 *codec, "-an", "-y", output],
                 stdin=subprocess.PIPE, stderr=log,
             )
             try:
-                for index in range(total):
-                    p = index / total
-                    frame = transition_frame(camera, end_camera, args.transition, p)
-                    frame = layers.apply(frame, p)
-                    if overlay:  # 효과 위에 올려 제목이 가려지지 않게
-                        frame = (frame * overlay[1] + overlay[0] + 0.5).astype(np.uint8)
+                for frame in frames:
                     encoder.stdin.write(frame.tobytes())
                 encoder.stdin.close()
             except OSError:
@@ -700,9 +733,48 @@ def render(args):
                 encoder.wait()
 
 
+# ---------- 영상 연출 ----------
+def apply_video(args):
+    params = json.loads(args.params)
+    motion, effects, intensity = params["motion"], params["effects"], params["intensity"]
+    if motion not in MOTIONS or intensity not in INTENSITY or any(e not in EFFECTS for e in effects):
+        raise ValueError("알 수 없는 모션/효과 설정입니다.")
+
+    # 헤더의 프레임 수는 부정확할 수 있어 먼저 한 번 세고, 그 값으로 진행률 p 를 계산
+    capture = cv2.VideoCapture(args.input)
+    try:
+        fps = capture.get(cv2.CAP_PROP_FPS)
+        width = int(capture.get(cv2.CAP_PROP_FRAME_WIDTH))
+        height = int(capture.get(cv2.CAP_PROP_FRAME_HEIGHT))
+        total = 0
+        while capture.grab():
+            total += 1
+    finally:
+        capture.release()
+    if not total or not fps > 0:
+        raise ValueError("입력 영상에서 프레임이나 FPS 를 읽지 못했습니다.")
+
+    camera = VideoCamera(width, height, motion)
+    layers = Effects(effects, intensity, width, height, total / fps)
+    capture = cv2.VideoCapture(args.input)
+
+    def frames():
+        for index in range(total):
+            ok, frame = capture.read()
+            if not ok:
+                raise RuntimeError("입력 영상을 끝까지 읽지 못했습니다.")
+            p = index / total
+            yield layers.apply(camera.apply(frame, p), p)
+
+    try:
+        encode(args.output, width, height, fps, LOSSLESS_CODEC, frames())
+    finally:
+        capture.release()
+
+
 def main():
     parser = argparse.ArgumentParser(description="이미지 모션 표지")
-    parser.add_argument("command", choices=["normalize", "render"])
+    parser.add_argument("command", choices=["normalize", "render", "apply-video"])
     parser.add_argument("--input", required=True)
     parser.add_argument("--output", required=True)
     parser.add_argument("--params")
@@ -724,6 +796,8 @@ def main():
     try:
         if args.command == "normalize":
             normalize(args.input, tmp_output, args.keep_alpha)
+        elif args.command == "apply-video":
+            apply_video(args)
         else:
             render(args)
         os.replace(tmp_output, orig_output)
@@ -733,7 +807,8 @@ def main():
         if os.path.exists(tmp_output):
             os.remove(tmp_output)
         message = str(error) if isinstance(error, ValueError) else f"{type(error).__name__}: {error}"
-        print(f"이미지 처리 실패: {message}", file=sys.stderr)
+        label = "영상 연출 실패" if args.command == "apply-video" else "이미지 처리 실패"
+        print(f"{label}: {message}", file=sys.stderr)
         return 1
     return 0
 

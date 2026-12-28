@@ -77,6 +77,7 @@
           <div id="stage">
             <video id="video" muted playsinline preload="auto"></video>
             <div id="cropBox" class="box crop">
+              <canvas id="videoLiveFx" hidden></canvas>
               <canvas class="preview-overlay" width="800" height="1200"></canvas>
               <i data-h="nw"></i><i data-h="ne"></i><i data-h="sw"></i><i data-h="se"></i>
             </div>
@@ -107,7 +108,7 @@
       </div>
       <div class="subtabs" role="tablist" aria-label="영상 설정">
         <button type="button" role="tab" data-sub="v-cut" aria-controls="v-cut" aria-selected="true">✂️ 워터마크 · 구간</button>
-        <button type="button" role="tab" data-sub="v-style" aria-controls="v-style" aria-selected="false">🎨 색감 · 제목/로고</button>
+        <button type="button" role="tab" data-sub="v-style" aria-controls="v-style" aria-selected="false">🎨 연출 · 색감 · 제목</button>
         <button type="button" role="tab" data-sub="v-out" aria-controls="v-out" aria-selected="false">⚙️ 출력 옵션</button>
       </div>
       <div id="v-cut" class="column subpanel" role="tabpanel">
@@ -160,6 +161,60 @@
         </div>
       </div>
       <div id="v-style" class="column subpanel" role="tabpanel" hidden>
+        <details id="videoFx" class="panel">
+          <summary>✨ 모션 · 이펙트 <span id="videoFxBadge" class="fx-badge" role="status" hidden></span> <button id="videoFxReset" type="button" hidden>초기화</button></summary>
+          <h2>장르별 원클릭 연출 (10종)</h2>
+          <div class="row presets" id="videoGenrePresets">
+            <button type="button" data-genre="romance">🌸 로판 감성</button>
+            <button type="button" data-genre="dark">⚔️ 다크 판타지</button>
+            <button type="button" data-genre="noir">🌧️ 비 오는 느와르</button>
+            <button type="button" data-genre="holy">✨ 신성 판타지</button>
+            <button type="button" data-genre="winter">❄️ 겨울 동화</button>
+            <button type="button" data-genre="awaken">🔮 마법 각성</button>
+            <button type="button" data-genre="thriller">💓 스릴러·두근거림</button>
+            <button type="button" data-genre="dream">🌙 몽환 빙의물</button>
+            <button type="button" data-genre="martial">🗡️ 무협·검기</button>
+            <button type="button" data-genre="youth">🍃 청춘 로맨스</button>
+          </div>
+          <label>카메라 모션
+            <select id="videoMotion">
+              <option value="none" selected>없음</option>
+              <option value="zoomin">부드러운 줌인</option>
+              <option value="zoomout">부드러운 줌아웃</option>
+              <option value="breath">숨쉬기 (호흡 줌 루프)</option>
+              <option value="pan">좌우 패닝</option>
+              <option value="float">부유 / 살짝 흔들림</option>
+              <option value="tilt">↕️ 상하 틸트 (훑어보기)</option>
+              <option value="orbit">🌀 원형 패닝 (입체 회전)</option>
+              <option value="sway">⚖️ 시네마틱 기울기 (살짝 회전)</option>
+              <option value="shake">💥 임팩트 진동 (액션·각성)</option>
+              <option value="heartbeat">💓 심장 박동 줌 (두근거림)</option>
+            </select>
+          </label>
+          <fieldset id="videoEffects">
+            <legend>파티클 / 이펙트 (여러 개 선택 가능)</legend>
+            <label class="check"><input type="checkbox" value="sparkle"> ✨ 반짝이 스파클</label>
+            <label class="check"><input type="checkbox" value="snow"> ❄️ 눈 내리기</label>
+            <label class="check"><input type="checkbox" value="petals"> 🌸 벚꽃잎 날리기</label>
+            <label class="check"><input type="checkbox" value="embers"> 🔥 불씨/불티 올라가기</label>
+            <label class="check"><input type="checkbox" value="sweep"> 🌟 은은한 빛줄기 통과</label>
+            <label class="check"><input type="checkbox" value="rain"> 🌧️ 비 내리기</label>
+            <label class="check"><input type="checkbox" value="lightning"> ⚡ 번개 / 마법 섬광</label>
+            <label class="check"><input type="checkbox" value="mist"> 🌫️ 몽환 안개</label>
+            <label class="check"><input type="checkbox" value="aura"> 🔮 마력 오라 입자</label>
+            <label class="check"><input type="checkbox" value="glow"> ✨ 글로우 맥동</label>
+            <label class="check"><input type="checkbox" value="bokeh"> 🫧 보케 (빛망울)</label>
+            <label class="check"><input type="checkbox" value="droplets"> 💧 물방울 맺힘</label>
+          </fieldset>
+          <label>효과 강도
+            <select id="videoIntensity">
+              <option value="low">약함</option>
+              <option value="medium" selected>보통</option>
+              <option value="high">강함</option>
+            </select>
+          </label>
+          <p class="hint">왼쪽 미리보기에는 파티클 · 이펙트만 흉내 내어 보여 줍니다. 카메라 모션은 완성본에 적용됩니다.</p>
+        </details>
         <div id="videoToolsSlot" class="column">
         <div id="styleTools" class="column">
           <details class="panel" open>
