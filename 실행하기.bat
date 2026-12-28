@@ -8,7 +8,7 @@ if "%APP_DIR:~-1%"=="\" set "APP_DIR=%APP_DIR:~0,-1%"
 cd /d "%APP_DIR%" || goto cd_failed
 
 set "STATE_DIR=%LOCALAPPDATA%\novelpia-gif-maker"
-set "SETUP_MARK=%STATE_DIR%\setup_v1.2.ok"
+set "SETUP_MARK=%STATE_DIR%\setup_v1.4.ok"
 
 rem 2회차 실행부터는 설치 완료 표시가 있으면 0.1초 만에 바로 실행
 if not exist "%SETUP_MARK%" goto first_check
@@ -115,7 +115,7 @@ if errorlevel 1 goto install_failed
 
 :check_python_pkg
 python -c "import cv2, PIL, numpy, torch, simple_lama_inpainting" >nul 2>nul
-if not errorlevel 1 goto mark_done
+if not errorlevel 1 goto check_gpu_upgrade
 
 echo.
 echo [2/2] AI 워터마크 정밀 복원(LaMa) 및 2D 모션 패키지가 아직 설치되지 않았습니다.
@@ -129,7 +129,9 @@ where nvidia-smi >nul 2>nul
 if errorlevel 1 goto install_torch_cpu
 
 echo NVIDIA GPU 가 감지되었습니다. 고속 GPU 가속용 PyTorch(CUDA)를 설치합니다...
-python -m pip install --upgrade torch --index-url https://download.pytorch.org/whl/cu128
+python -m pip install --upgrade --force-reinstall torch --index-url https://download.pytorch.org/whl/cu128
+if not errorlevel 1 goto install_lama
+python -m pip install --upgrade --force-reinstall torch --index-url https://download.pytorch.org/whl/cu126
 if not errorlevel 1 goto install_lama
 echo CUDA 설치에 실패해 일반 CPU 버전으로 설치합니다...
 
@@ -140,6 +142,26 @@ python -m pip install --upgrade torch
 :install_lama
 echo LaMa AI 워터마크 복원 엔진을 설치합니다...
 python -m pip install --no-deps simple-lama-inpainting
+goto mark_done
+
+:check_gpu_upgrade
+rem NVIDIA GPU 가 있는데 기존에 CPU 버전 PyTorch 가 깔려 있는 경우 고속 GPU 버전으로 자동 업그레이드 제안
+where nvidia-smi >nul 2>nul
+if errorlevel 1 goto mark_done
+python -c "import sys, torch; sys.exit(0 if torch.cuda.is_available() else 1)" >nul 2>nul
+if not errorlevel 1 goto mark_done
+
+echo.
+echo [안내] NVIDIA GPU 가 감지되었지만, 현재 PyTorch 가 CPU 버전으로 설치되어 있습니다.
+echo        GPU 가속 버전(CUDA)으로 업그레이드하면 AI 워터마크 복원이 5배 이상 빨라집니다.
+set "ANS_GPU="
+set /p "ANS_GPU=고속 GPU 가속 버전으로 지금 자동 업그레이드할까요? (Y/N): "
+if /i not "%ANS_GPU%"=="Y" goto mark_done
+
+echo GPU 가속용 PyTorch(CUDA)를 설치합니다 (약 2.5GB, 1~3분 소요)...
+python -m pip install --upgrade --force-reinstall torch --index-url https://download.pytorch.org/whl/cu128
+if not errorlevel 1 goto mark_done
+python -m pip install --upgrade --force-reinstall torch --index-url https://download.pytorch.org/whl/cu126
 
 :mark_done
 rem 다음 실행부터는 점검을 건너뛰도록 완료 표시 저장
