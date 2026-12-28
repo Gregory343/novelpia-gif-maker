@@ -1,0 +1,153 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>노벨피아 GIF 메이커</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header>
+    <h1>🎬 노벨피아 GIF 메이커</h1>
+    <span>AI 영상 → 400×600 움직이는 표지</span>
+  </header>
+
+  <main>
+    <section class="column">
+      <label id="dropzone" class="panel dropzone">
+        <input id="fileInput" type="file" accept=".mp4,.webm,.mov,video/mp4,video/webm,video/quicktime" hidden>
+        <strong>영상을 여기로 끌어다 놓거나 클릭해서 선택</strong>
+        <small>MP4 · WebM · MOV, 최대 200MB</small>
+        <small id="uploadStatus" role="status"></small>
+      </label>
+
+      <div id="editor" class="panel" hidden>
+        <div id="stageWrap">
+          <div id="stage">
+            <video id="video" muted playsinline preload="auto"></video>
+            <div id="cropBox" class="box crop">
+              <i data-h="nw"></i><i data-h="ne"></i><i data-h="sw"></i><i data-h="se"></i>
+            </div>
+            <div id="wmBox" class="box wm" hidden>
+              <span>워터마크</span>
+              <i data-h="nw"></i><i data-h="ne"></i><i data-h="sw"></i><i data-h="se"></i>
+            </div>
+          </div>
+        </div>
+
+        <div class="row player">
+          <button id="playBtn" type="button">▶ 재생</button>
+          <input id="seek" type="range" min="0" step="0.01" value="0" aria-label="재생 위치">
+          <output id="timeLabel">0.00 / 0.00초</output>
+        </div>
+        <label class="check"><input id="loopRange" type="checkbox" checked> 선택한 구간만 반복 재생</label>
+
+        <div class="row">
+          <button id="centerBtn" type="button">가운데 맞춤</button>
+          <button id="maxBtn" type="button">최대 크기</button>
+          <button id="marginBtn" type="button" title="상하좌우 8%를 제외해 구석 워터마크를 잘라냅니다">여백 크롭 (8% 제외)</button>
+        </div>
+        <p class="info" id="videoInfo"></p>
+        <p class="info" id="cropInfo"></p>
+        <p class="info" id="wmInfo"></p>
+      </div>
+    </section>
+
+    <aside class="column">
+      <div class="panel">
+        <h2>워터마크 제거</h2>
+        <label>사이트 프리셋
+          <select id="preset">
+            <option value="none">없음 (크롭으로만 제거)</option>
+            <option value="kling">클링 (Kling) — 우측 하단</option>
+            <option value="runway">런웨이 (Runway) — 우측 하단</option>
+            <option value="pika">피카 (Pika) — 우측 하단</option>
+            <option value="midjourney">미드저니 (Midjourney) — 하단 우측</option>
+            <option value="custom">직접 지정</option>
+          </select>
+        </label>
+        <label>제거 방식
+          <select id="wmMode">
+            <option value="delogo">delogo (주변 색으로 지우기)</option>
+            <option value="none">적용 안 함</option>
+          </select>
+        </label>
+        <p class="hint">빨간 점선 상자를 끌어 워터마크에 맞추세요. 프리셋 위치는 대략적인 기본값입니다.</p>
+      </div>
+
+      <div class="panel">
+        <h2>구간</h2>
+        <label>시작 (초)
+          <span class="row"><input id="startRange" type="range" min="0" step="0.01" value="0"><input id="startNum" type="number" min="0" step="0.1" value="0"></span>
+        </label>
+        <label>끝 (초)
+          <span class="row"><input id="endRange" type="range" min="0" step="0.01" value="0"><input id="endNum" type="number" min="0" step="0.1" value="0"></span>
+        </label>
+        <div class="row">
+          <button id="setStartBtn" type="button">현재 위치를 시작점</button>
+          <button id="setEndBtn" type="button">현재 위치를 끝점</button>
+        </div>
+        <p class="info" id="lengthInfo"></p>
+      </div>
+
+      <div class="panel">
+        <h2>GIF 옵션</h2>
+        <div class="grid">
+          <label>해상도
+            <select id="size">
+              <option value="200x300">200×300</option>
+              <option value="400x600" selected>400×600 (표지 규격)</option>
+              <option value="600x900">600×900</option>
+              <option value="800x1200">800×1200</option>
+            </select>
+          </label>
+          <label>FPS
+            <select id="fps">
+              <option>10</option><option>12</option><option selected>15</option><option>20</option><option>24</option>
+            </select>
+          </label>
+          <label>색상 수
+            <select id="colors">
+              <option>64</option><option>128</option><option selected>256</option>
+            </select>
+          </label>
+          <label>디더링
+            <select id="dither">
+              <option value="sierra2_4a">sierra2_4a (고화질)</option>
+              <option value="bayer">bayer (용량 절약)</option>
+              <option value="none">없음</option>
+            </select>
+          </label>
+        </div>
+        <label>목표 용량 자동 맞춤
+          <select id="targetMB">
+            <option value="5" selected>5MB 이하 (노벨피아 규격)</option>
+            <option value="10">10MB 이하</option>
+            <option value="0">없음</option>
+          </select>
+        </label>
+        <button id="convertBtn" type="button" class="primary" disabled>GIF 만들기</button>
+        <p id="convertStatus" role="status"></p>
+      </div>
+    </aside>
+
+    <section id="result" class="panel result" hidden>
+      <div class="cover">
+        <img id="resultImg" alt="생성된 GIF 표지 미리보기">
+      </div>
+      <div>
+        <h2>완성!</h2>
+        <dl id="resultMeta"></dl>
+        <p id="resultWarn" class="warn" hidden></p>
+        <div class="row">
+          <a id="downloadLink" class="button primary" download>다운로드</a>
+          <button id="openFolderBtn" type="button">출력 폴더 열기</button>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <script src="app.js"></script>
+</body>
+</html>
