@@ -10,10 +10,16 @@
 <body>
   <header>
     <h1>🎬 노벨피아 GIF 메이커</h1>
-    <span>AI 영상 → 400×600 움직이는 표지</span>
+    <span>AI 영상 · 이미지 → 움직이는 표지</span>
+    <span id="systemInfo" class="system" role="status">PC 사양 확인 중…</span>
   </header>
 
-  <main>
+  <nav class="tabs" role="tablist">
+    <button type="button" role="tab" id="tabVideo" aria-selected="true" aria-controls="videoTab">영상 → 표지 GIF</button>
+    <button type="button" role="tab" id="tabImage" aria-selected="false" aria-controls="imageTab">이미지 → 4초 모션 표지</button>
+  </nav>
+
+  <main id="videoTab" role="tabpanel" aria-labelledby="tabVideo">
     <section class="column">
       <label id="dropzone" class="panel dropzone">
         <input id="fileInput" type="file" accept=".mp4,.webm,.mov,video/mp4,video/webm,video/quicktime" hidden>
@@ -27,10 +33,6 @@
           <div id="stage">
             <video id="video" muted playsinline preload="auto"></video>
             <div id="cropBox" class="box crop">
-              <i data-h="nw"></i><i data-h="ne"></i><i data-h="sw"></i><i data-h="se"></i>
-            </div>
-            <div id="wmBox" class="box wm" hidden>
-              <span>워터마크</span>
               <i data-h="nw"></i><i data-h="ne"></i><i data-h="sw"></i><i data-h="se"></i>
             </div>
           </div>
@@ -50,7 +52,6 @@
         </div>
         <p class="info" id="videoInfo"></p>
         <p class="info" id="cropInfo"></p>
-        <p class="info" id="wmInfo"></p>
       </div>
     </section>
 
@@ -60,19 +61,31 @@
         <label>사이트 프리셋
           <select id="preset">
             <option value="none">없음 (크롭으로만 제거)</option>
-            <option value="kling">클링 (Kling) — 우측 하단</option>
+            <option value="kling">클링 (Kling AI) — 좌상단 AI + 우하단 로고 (2개)</option>
             <option value="runway">런웨이 (Runway) — 우측 하단</option>
             <option value="pika">피카 (Pika) — 우측 하단</option>
-            <option value="midjourney">미드저니 (Midjourney) — 하단 우측</option>
-            <option value="custom">직접 지정</option>
+            <option value="hailuo">하이루오 (Hailuo / MiniMax) — 우측 하단</option>
+            <option value="vidu">비두 (Vidu AI) — 우측 하단</option>
+            <option value="luma">루마 (Luma Dream Machine) — 좌측 상단</option>
+            <option value="midjourney">미드저니 (Midjourney · 워터마크 없음)</option>
+            <option value="custom">직접 지정 (1개 박스 추가)</option>
           </select>
         </label>
         <label>제거 방식
           <select id="wmMode">
-            <option value="delogo">delogo (주변 색으로 지우기)</option>
+            <option value="lama" selected>AI 정밀 복원 (LaMa · 추천)</option>
+            <option value="telea">빠른 픽셀 복원 (OpenCV)</option>
+            <option value="delogo">단순 흐림 (FFmpeg delogo)</option>
             <option value="none">적용 안 함</option>
           </select>
         </label>
+        <div id="wmCompat" class="compat" role="status" hidden></div>
+        <div class="row">
+          <button id="addWmBtn" type="button" disabled>+ 워터마크 추가</button>
+          <button id="clearWmBtn" type="button" disabled>모두 지우기</button>
+        </div>
+        <p class="info" id="wmCount">워터마크 0개</p>
+        <ul id="wmList"></ul>
         <p class="hint">빨간 점선 상자를 끌어 워터마크에 맞추세요. 프리셋 위치는 대략적인 기본값입니다.</p>
       </div>
 
@@ -93,15 +106,16 @@
 
       <div class="panel">
         <h2>GIF 옵션</h2>
+        <label>해상도
+          <select id="size">
+            <option value="400x600" selected>400×600 (노벨피아 표지 규격 · 추천)</option>
+            <option value="480x720">480p (480×720)</option>
+            <option value="720x1080">720p (720×1080 · HD)</option>
+            <option value="1080x1620">1080p (1080×1620 · Full HD)</option>
+          </select>
+        </label>
+        <div id="sizeCompat" class="compat" role="status"></div>
         <div class="grid">
-          <label>해상도
-            <select id="size">
-              <option value="200x300">200×300</option>
-              <option value="400x600" selected>400×600 (표지 규격)</option>
-              <option value="600x900">600×900</option>
-              <option value="800x1200">800×1200</option>
-            </select>
-          </label>
           <label>FPS
             <select id="fps">
               <option>10</option><option>12</option><option selected>15</option><option>20</option><option>24</option>
@@ -127,6 +141,8 @@
             <option value="0">없음</option>
           </select>
         </label>
+        <label class="check"><input id="boomerang" type="checkbox"> 왕복(부메랑) 루프 (정재생 → 역재생으로 끊김 없이 연결)</label>
+        <p id="boomerangHint" class="hint" hidden>재생 길이가 2배가 되므로, 5MB 이하를 맞추려면 2~3초 구간을 추천합니다.</p>
         <button id="convertBtn" type="button" class="primary" disabled>GIF 만들기</button>
         <p id="convertStatus" role="status"></p>
       </div>
@@ -148,6 +164,123 @@
     </section>
   </main>
 
+  <main id="imageTab" role="tabpanel" aria-labelledby="tabImage" hidden>
+    <section class="column">
+      <label id="imageDropzone" class="panel dropzone">
+        <input id="imageInput" type="file" accept=".png,.jpg,.jpeg,.webp,image/png,image/jpeg,image/webp" hidden>
+        <strong>시작 이미지 (필수)</strong>
+        <span>이미지를 여기로 끌어다 놓거나 클릭해서 선택</span>
+        <small>PNG · JPG · WebP, 최대 30MB</small>
+        <small id="imageStatus" role="status"></small>
+      </label>
+
+      <div class="end-image">
+        <label id="endImageDropzone" class="panel dropzone">
+          <input id="endImageInput" type="file" accept=".png,.jpg,.jpeg,.webp,image/png,image/jpeg,image/webp" hidden>
+          <img id="endImageThumb" alt="끝 이미지 미리보기" hidden>
+          <strong>끝 이미지 (선택 · 넣으면 두 이미지가 자연스럽게 전환되며 루프)</strong>
+          <small>출력 비율 2:3 에 맞게 가운데를 자동으로 잘라 씁니다</small>
+          <small id="endImageStatus" role="status"></small>
+        </label>
+        <button id="endImageRemove" type="button" aria-label="끝 이미지 제거" title="끝 이미지 제거" hidden>×</button>
+      </div>
+
+      <div id="imageEditor" class="panel" hidden>
+        <div id="imageStageWrap">
+          <div id="imageStage">
+            <img id="sourceImage" alt="업로드한 원본 이미지" draggable="false">
+            <div id="imageCropBox" class="box crop">
+              <i data-h="nw"></i><i data-h="ne"></i><i data-h="sw"></i><i data-h="se"></i>
+            </div>
+          </div>
+        </div>
+        <div class="row">
+          <button id="imageCenterBtn" type="button">가운데 맞춤</button>
+          <button id="imageMaxBtn" type="button">최대 크기</button>
+        </div>
+        <p class="info" id="imageInfo"></p>
+        <p class="info" id="imageCropInfo"></p>
+      </div>
+    </section>
+
+    <aside class="column">
+      <div class="panel">
+        <h2>모션</h2>
+        <label>길이 (초)
+          <span class="row"><input id="durationRange" type="range" min="2" max="6" step="0.5" value="4"><input id="durationNum" type="number" min="2" max="6" step="0.5" value="4"></span>
+        </label>
+        <label>전환 방식 (끝 이미지가 있을 때)
+          <select id="transition" disabled>
+            <option value="crossfade" selected>부드러운 페이드 전환 (시작 → 끝 → 시작)</option>
+            <option value="dissolve_hold">잠깐 유지 후 전환 (낮/밤 · 표정 변화에 추천)</option>
+          </select>
+        </label>
+        <label>카메라 모션
+          <select id="motionType">
+            <option value="none">없음</option>
+            <option value="zoomin" selected>부드러운 줌인</option>
+            <option value="zoomout">부드러운 줌아웃</option>
+            <option value="breath">숨쉬기 (호흡 줌 루프)</option>
+            <option value="pan">좌우 패닝</option>
+          </select>
+        </label>
+        <fieldset id="effects">
+          <legend>파티클 / 이펙트 (여러 개 선택 가능)</legend>
+          <label class="check"><input type="checkbox" value="sparkle"> ✨ 반짝이 스파클</label>
+          <label class="check"><input type="checkbox" value="snow"> ❄️ 눈 내리기</label>
+          <label class="check"><input type="checkbox" value="petals"> 🌸 벚꽃잎 날리기</label>
+          <label class="check"><input type="checkbox" value="embers"> 🔥 불씨/불티 올라가기</label>
+          <label class="check"><input type="checkbox" value="sweep"> 🌟 은은한 빛줄기 통과</label>
+        </fieldset>
+        <label>효과 강도
+          <select id="intensity">
+            <option value="low">약함</option>
+            <option value="medium" selected>보통</option>
+            <option value="high">강함</option>
+          </select>
+        </label>
+      </div>
+
+      <div class="panel">
+        <h2>출력</h2>
+        <label>출력 형식
+          <select id="motionFormat">
+            <option value="gif" selected>GIF (노벨피아 표지 · 5MB 이하 자동 맞춤)</option>
+            <option value="mp4">MP4 (고화질 영상 저장)</option>
+          </select>
+        </label>
+        <label>해상도
+          <select id="motionSize">
+            <option value="400x600" selected>400×600 (노벨피아 표지 규격 · 추천)</option>
+            <option value="480x720">480p (480×720)</option>
+            <option value="720x1080">720p (720×1080 · HD)</option>
+            <option value="1080x1620">1080p (1080×1620 · Full HD)</option>
+          </select>
+        </label>
+        <div id="motionCompat" class="compat" role="status"></div>
+        <button id="motionBtn" type="button" class="primary" disabled>모션 표지 만들기</button>
+        <p id="motionMessage" role="status"></p>
+      </div>
+    </aside>
+
+    <section id="motionResult" class="panel result" hidden>
+      <div class="cover">
+        <img id="motionResultImg" alt="생성된 모션 표지 미리보기">
+        <video id="motionResultVideo" muted loop autoplay playsinline controls hidden></video>
+      </div>
+      <div>
+        <h2>완성!</h2>
+        <dl id="motionResultMeta"></dl>
+        <p id="motionResultWarn" class="warn" hidden></p>
+        <div class="row">
+          <a id="motionDownload" class="button primary" download>다운로드</a>
+          <button id="motionFolderBtn" type="button">출력 폴더 열기</button>
+        </div>
+      </div>
+    </section>
+  </main>
+
   <script src="app.js"></script>
+  <script src="motion.js"></script>
 </body>
 </html>

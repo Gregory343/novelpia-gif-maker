@@ -79,7 +79,24 @@ button, .button {
 button:hover:not(:disabled), .button:hover { border-color: var(--accent); }
 button:disabled { opacity: 0.45; cursor: not-allowed; }
 .primary { background: var(--accent); border-color: var(--accent); font-weight: 700; }
-#convertBtn { width: 100%; padding: 12px; }
+#convertBtn, #motionBtn { width: 100%; padding: 12px; }
+
+header { flex-wrap: wrap; }
+header .system { margin-left: auto; font-size: 12px; }
+.tabs { display: flex; gap: 6px; max-width: 1280px; margin: 0 auto; padding: 14px 16px 0; }
+.tabs button { padding: 10px 18px; }
+.tabs button[aria-selected="true"] { background: var(--accent); border-color: var(--accent); font-weight: 700; }
+
+/* 사양 안내 상자 */
+.compat { margin: -2px 0 12px; padding: 8px 10px; border: 1px solid; border-radius: 8px; font-size: 12px; line-height: 1.5; }
+.compat p { margin: 4px 0 0; color: var(--text); }
+.compat.ok { color: #5ddc8a; border-color: #2f7d4f; background: rgba(47, 125, 79, 0.14); }
+.compat.warn { color: #ffc857; border-color: #8a6d28; background: rgba(255, 200, 87, 0.1); }
+.compat.bad { color: #ff7a86; border-color: #a63a45; background: rgba(255, 77, 94, 0.12); }
+
+fieldset { margin: 0 0 10px; padding: 8px 10px 2px; border: 1px solid var(--line); border-radius: 8px; }
+legend { color: var(--muted); padding: 0 4px; }
+fieldset .check { margin: 0 0 6px; color: var(--text); }
 
 .dropzone {
   display: flex;
@@ -95,11 +112,15 @@ button:disabled { opacity: 0.45; cursor: not-allowed; }
 }
 .dropzone.over { border-color: var(--accent); background: #1f1c38; }
 .dropzone small { color: var(--muted); }
+.end-image { position: relative; }
+.end-image .dropzone { padding: 18px 44px; }
+#endImageThumb { width: 80px; aspect-ratio: 2 / 3; object-fit: cover; border-radius: 6px; }
+#endImageRemove { position: absolute; top: 8px; right: 8px; width: 30px; padding: 3px 0; font-size: 16px; }
 
 /* 크롭 에디터 */
-#stageWrap { width: 100%; display: flex; justify-content: center; margin-bottom: 12px; }
-#stage { position: relative; overflow: hidden; background: #000; user-select: none; }
-#video { display: block; width: 100%; height: 100%; object-fit: fill; }
+#stageWrap, #imageStageWrap { width: 100%; display: flex; justify-content: center; margin-bottom: 12px; }
+#stage, #imageStage { position: relative; overflow: hidden; background: #000; user-select: none; }
+#video, #sourceImage { display: block; width: 100%; height: 100%; object-fit: fill; }
 
 .box { position: absolute; cursor: move; touch-action: none; }
 .box.crop {
@@ -107,20 +128,26 @@ button:disabled { opacity: 0.45; cursor: not-allowed; }
   box-shadow: 0 0 0 9999px rgba(0, 0, 0, 0.55);
   z-index: 1;
 }
-.box.wm { border: 2px dashed var(--danger); background: rgba(255, 77, 94, 0.15); z-index: 2; }
-.box.wm span {
+.box.wm-box { border: 2px dashed var(--danger); background: rgba(255, 77, 94, 0.15); z-index: 2; }
+.wm-box span, .wm-box .wm-del {
   position: absolute;
-  right: 0;
-  bottom: 100%;
+  bottom: calc(100% + 6px);
+  height: 16px;
   font-size: 11px;
+  line-height: 16px;
   color: #fff;
   background: var(--danger);
-  padding: 0 4px;
   white-space: nowrap;
-  pointer-events: none;
 }
+.wm-box span { left: 6px; padding: 0 4px; pointer-events: none; }
+.wm-box .wm-del { right: 6px; width: 16px; padding: 0; border: 0; border-radius: 3px; }
+/* 화면 위·왼쪽·오른쪽 끝에 붙은 상자는 라벨이 잘리지 않게 위치를 바꿈 */
+.wm-box.below span, .wm-box.below .wm-del { bottom: auto; top: calc(100% + 6px); }
+.wm-box.at-left .wm-del { right: auto; left: 48px; }
+.wm-box.at-right span { left: auto; right: 28px; }
+#wmList { margin: 4px 0 8px; padding-left: 0; list-style: none; color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
 .box i { position: absolute; width: 14px; height: 14px; background: #fff; border: 1px solid #000; border-radius: 3px; }
-.box.wm i { width: 10px; height: 10px; background: var(--danger); border-color: #fff; }
+.box.wm-box i { width: 10px; height: 10px; background: var(--danger); border-color: #fff; }
 .box i[data-h="nw"] { left: -6px; top: -6px; cursor: nwse-resize; }
 .box i[data-h="ne"] { right: -6px; top: -6px; cursor: nesw-resize; }
 .box i[data-h="sw"] { left: -6px; bottom: -6px; cursor: nesw-resize; }
@@ -139,7 +166,7 @@ button:disabled { opacity: 0.45; cursor: not-allowed; }
   box-shadow: 0 12px 32px rgba(0, 0, 0, 0.6);
   background: #000;
 }
-.cover img { width: 100%; height: 100%; object-fit: cover; }
+.cover img, .cover video { width: 100%; height: 100%; object-fit: cover; }
 dl { display: grid; grid-template-columns: auto 1fr; gap: 6px 16px; }
 dt { color: var(--muted); }
 dd { margin: 0; }

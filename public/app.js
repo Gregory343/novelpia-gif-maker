@@ -1,15 +1,20 @@
 // 노벨피아 GIF 메이커 - 화면 동작
-// 모든 좌표(crop, wm)는 "원본 영상 픽셀" 기준으로 저장하고, 화면에는 %로 그립니다.
+// 모든 좌표(crop, wms)는 "원본 영상 픽셀" 기준으로 저장하고, 화면에는 %로 그립니다.
 const $ = (id) => document.getElementById(id);
 const video = $('video');
 const stage = $('stage');
 
 let meta = null; // 업로드한 영상 정보
 let crop = { x: 0, y: 0, w: 0, h: 0 };
-let wm = null; // 워터마크 상자
+let wms = []; // 워터마크 상자 목록: { id, x, y, w, h }
+let nextWmId = 1;
+const MAX_WM = 10;
 let start = 0;
 let end = 0;
 let busy = false;
+let imgMeta = null; // 업로드한 이미지 정보 (motion.js)
+let imgCrop = { x: 0, y: 0, w: 0, h: 0 };
+let system = null; // /api/health 로 받은 PC 사양
 
 const clamp = (v, min, max) => Math.min(Math.max(v, min), max);
 
@@ -87,8 +92,10 @@ function loadVideo(data) {
   renderTime();
 
   crop = largestCrop(0);
-  applyPreset();
+  wms = [];
+  $('editor').hidden = false;
   fitStage();
+  applyPreset();
   setBusy(false);
 }
 
@@ -104,24 +111,25 @@ function fitStage() {
   const scale = Math.min(maxW / meta.width, maxH / meta.height);
   stage.style.width = `${meta.width * scale}px`;
   stage.style.height = `${meta.height * scale}px`;
+  renderBoxes();
 }
 window.addEventListener('resize', fitStage);
 
 // ---------- 크롭 / 워터마크 상자 ----------
 // margin: 상하좌우에서 제외할 비율. 남은 영역에 들어가는 가장 큰 2:3 상자(가운데)
-function largestCrop(margin) {
-  const availW = meta.width * (1 - margin * 2);
-  const availH = meta.height * (1 - margin * 2);
+function largestCrop(margin, media = meta) {
+  const availW = media.width * (1 - margin * 2);
+  const availH = media.height * (1 - margin * 2);
   const w = Math.min(availW, (availH * 2) / 3);
   const h = w * 1.5;
-  return { x: (meta.width - w) / 2, y: (meta.height - h) / 2, w, h };
+  return { x: (media.width - w) / 2, y: (media.height - h) / 2, w, h };
 }
 
-function drawBox(el, box) {
-  el.style.left = `${(box.x / meta.width) * 100}%`;
-  el.style.top = `${(box.y / meta.height) * 100}%`;
-  el.style.width = `${(box.w / meta.width) * 100}%`;
-  el.style.height = `${(box.h / meta.height) * 100}%`;
+function drawBox(el, box, media = meta) {
+  el.style.left = `${(box.x / media.width) * 100}%`;
+  el.style.top = `${(box.y / media.height) * 100}%`;
+  el.style.width = `${(box.w / media.width) * 100}%`;
+  el.style.height = `${(box.h / media.height) * 100}%`;
 }
 
 function renderBoxes() {
@@ -129,24 +137,86 @@ function renderBoxes() {
   const r = Math.round;
   drawBox($('cropBox'), crop);
   $('cropInfo').textContent = `크롭: X ${r(crop.x)}, Y ${r(crop.y)}, 크기 ${r(crop.w)}×${r(crop.h)}`;
-  $('wmBox').hidden = !wm;
-  if (wm) drawBox($('wmBox'), wm);
-  $('wmInfo').textContent = wm ? `워터마크: X ${r(wm.x)}, Y ${r(wm.y)}, 크기 ${r(wm.w)}×${r(wm.h)}` : '';
+  renderWatermarks();
+}
+
+// 상자 요소는 id 별로 유지 (드래그 중에 다시 만들면 포인터 추적이 끊김)
+function createWmElement(id) {
+  const el = document.createElement('div');
+  el.className = 'box wm-box';
+  el.dataset.id = id;
+  el.innerHTML = '<span></span><button type="button" class="wm-del">×</button>'
+    + '<i data-h="nw"></i><i data-h="ne"></i><i data-h="sw"></i><i data-h="se"></i>';
+  const del = el.querySelector('.wm-del');
+  del.addEventListener('pointerdown', (e) => e.stopPropagation()); // 삭제 버튼은 드래그 제외
+  del.addEventListener('click', () => {
+    wms = wms.filter((b) => b.id !== id);
+    renderBoxes();
+  });
+  stage.appendChild(el);
+  makeDraggable(el, () => wms.find((b) => b.id === id), (box) => {
+    wms = wms.map((b) => (b.id === id ? { ...box, id } : b));
+  }, null);
+  return el;
+}
+
+function renderWatermarks() {
+  const r = Math.round;
+  const elements = new Map([...stage.querySelectorAll('.wm-box')].map((el) => [Number(el.dataset.id), el]));
+  const scale = stage.clientWidth / meta.width;
+  const items = wms.map((box, i) => {
+    const el = elements.get(box.id) || createWmElement(box.id);
+    elements.delete(box.id);
+    drawBox(el, box);
+    el.classList.toggle('below', box.y * scale < 24);
+    el.classList.toggle('at-left', box.x * scale < 4 && box.w * scale < 80);
+    el.classList.toggle('at-right', (meta.width - box.x - box.w) * scale < 24 && box.w * scale < 80);
+    el.querySelector('span').textContent = `WM ${i + 1}`;
+    el.querySelector('.wm-del').setAttribute('aria-label', `워터마크 ${i + 1} 삭제`);
+    const outside = box.x >= crop.x + crop.w || box.x + box.w <= crop.x
+      || box.y >= crop.y + crop.h || box.y + box.h <= crop.y;
+    const li = document.createElement('li');
+    const txt = document.createElement('span');
+    txt.textContent = `WM ${i + 1}: X ${r(box.x)}, Y ${r(box.y)}, ${r(box.w)}×${r(box.h)}`
+      + (outside ? ' · 크롭 밖 (복원 불필요)' : '');
+    const delBtn = document.createElement('button');
+    delBtn.type = 'button';
+    delBtn.textContent = '삭제';
+    delBtn.style.marginLeft = '8px';
+    delBtn.style.padding = '1px 6px';
+    delBtn.style.fontSize = '11px';
+    delBtn.addEventListener('click', () => {
+      wms = wms.filter((b) => b.id !== box.id);
+      renderBoxes();
+    });
+    li.append(txt, delBtn);
+    return li;
+  });
+  elements.forEach((el) => el.remove());
+  $('wmList').replaceChildren(...items);
+  $('wmCount').textContent = `워터마크 ${wms.length}개`;
+  $('wmMode').disabled = !wms.length;
+  $('addWmBtn').disabled = wms.length >= MAX_WM;
+  $('clearWmBtn').disabled = !wms.length;
+  updateCompat();
 }
 
 // 드래그: handle 이 없으면 이동, 있으면 반대쪽 모서리를 고정하고 크기 조절
-function makeDraggable(el, getBox, setBox, ratio) {
+// view: 어느 편집기(영상/이미지)의 상자인지
+const videoView = { media: () => meta, stage, render: () => renderBoxes() };
+function makeDraggable(el, getBox, setBox, ratio, view = videoView) {
   let activePointerId = null;
 
   el.addEventListener('pointerdown', (e) => {
-    if (!meta || e.button !== 0 || activePointerId !== null) return;
+    const media = view.media();
+    if (!media || e.button !== 0 || activePointerId !== null) return;
     e.preventDefault();
     activePointerId = e.pointerId;
     const handle = e.target.dataset.h;
     const orig = { ...getBox() };
     const sx = e.clientX;
     const sy = e.clientY;
-    const scale = meta.width / stage.getBoundingClientRect().width;
+    const scale = media.width / view.stage.getBoundingClientRect().width;
     el.setPointerCapture(e.pointerId);
 
     const move = (ev) => {
@@ -156,16 +226,16 @@ function makeDraggable(el, getBox, setBox, ratio) {
       if (!handle) {
         setBox({
           ...orig,
-          x: clamp(orig.x + dx, 0, meta.width - orig.w),
-          y: clamp(orig.y + dy, 0, meta.height - orig.h),
+          x: clamp(orig.x + dx, 0, media.width - orig.w),
+          y: clamp(orig.y + dy, 0, media.height - orig.h),
         });
       } else {
         const left = handle.includes('w');
         const top = handle.includes('n');
         const ax = left ? orig.x + orig.w : orig.x; // 고정점
         const ay = top ? orig.y + orig.h : orig.y;
-        const maxW = left ? ax : meta.width - ax;
-        const maxH = top ? ay : meta.height - ay;
+        const maxW = left ? ax : media.width - ax;
+        const maxH = top ? ay : media.height - ay;
         let w = orig.w + (left ? -dx : dx);
         let h = orig.h + (top ? -dy : dy);
         if (ratio) {
@@ -180,7 +250,7 @@ function makeDraggable(el, getBox, setBox, ratio) {
         }
         setBox({ x: left ? ax - w : ax, y: top ? ay - h : ay, w, h });
       }
-      renderBoxes();
+      view.render();
     };
     const up = (ev) => {
       if (ev.pointerId !== activePointerId) return;
@@ -197,7 +267,6 @@ function makeDraggable(el, getBox, setBox, ratio) {
   });
 }
 makeDraggable($('cropBox'), () => crop, (b) => { crop = b; }, 2 / 3);
-makeDraggable($('wmBox'), () => wm, (b) => { wm = b; }, null);
 
 $('centerBtn').addEventListener('click', () => {
   crop = { ...crop, x: (meta.width - crop.w) / 2, y: (meta.height - crop.h) / 2 };
@@ -207,32 +276,168 @@ $('maxBtn').addEventListener('click', () => { crop = largestCrop(0); renderBoxes
 $('marginBtn').addEventListener('click', () => { crop = largestCrop(0.08); renderBoxes(); });
 
 // ---------- 워터마크 프리셋 ----------
-// 값은 영상의 짧은 변에 대한 비율 (너비, 높이, 오른쪽 여백, 아래 여백)
+// 크기와 여백은 영상의 짧은 변에 대한 비율. at: tl(좌상단) / br(우하단)
+const br = (w, h, mx, my) => ({ at: 'br', w, h, mx, my });
+const tl = (w, h, mx, my) => ({ at: 'tl', w, h, mx, my });
 const PRESETS = {
-  kling: [0.24, 0.07, 0.02, 0.02],
-  runway: [0.22, 0.065, 0.025, 0.025],
-  pika: [0.17, 0.065, 0.025, 0.025],
-  midjourney: [0.3, 0.065, 0.015, 0.015],
-  custom: [0.2, 0.08, 0.03, 0.03],
+  none: [],
+  kling: [tl(0.12, 0.09, 0.015, 0.015), br(0.24, 0.07, 0.02, 0.02)],
+  runway: [br(0.22, 0.065, 0.025, 0.025)],
+  pika: [br(0.17, 0.065, 0.025, 0.025)],
+  hailuo: [br(0.28, 0.065, 0.02, 0.02)],
+  vidu: [br(0.18, 0.065, 0.02, 0.02)],
+  luma: [tl(0.22, 0.065, 0.02, 0.02)],
+  midjourney: [],
+  custom: [br(0.2, 0.08, 0.03, 0.03)],
 };
 
+function presetBox({ at, w, h, mx, my }) {
+  const base = Math.min(meta.width, meta.height);
+  const box = { id: nextWmId++, w: w * base, h: h * base };
+  box.x = at === 'tl' ? mx * base : meta.width - box.w - mx * base;
+  box.y = at === 'tl' ? my * base : meta.height - box.h - my * base;
+  return box;
+}
+
+// '직접 지정'은 기존 상자에 1개를 더하고, 나머지 프리셋은 목록을 교체
 function applyPreset() {
-  const preset = PRESETS[$('preset').value];
-  $('wmMode').disabled = !preset;
-  if (!meta || !preset) {
-    wm = null;
-  } else {
-    const base = Math.min(meta.width, meta.height);
-    const [w, h, right, bottom] = preset.map((v) => v * base);
-    wm = { x: meta.width - w - right, y: meta.height - h - bottom, w, h };
-  }
+  if (!meta) return;
+  const name = $('preset').value;
+  const added = PRESETS[name].map(presetBox);
+  wms = name === 'custom' ? [...wms, ...added].slice(0, MAX_WM) : added;
   renderBoxes();
 }
-$('preset').addEventListener('change', () => {
-  $('wmMode').value = 'delogo';
-  applyPreset();
+$('preset').addEventListener('change', applyPreset);
+
+$('addWmBtn').addEventListener('click', () => {
+  if (!meta || wms.length >= MAX_WM) return;
+  const base = Math.min(meta.width, meta.height);
+  const w = base * 0.2;
+  const h = base * 0.08;
+  const col = Math.floor(wms.length / 5);
+  const shiftX = (col % 2 === 0 ? 1 : -1) * col * w * 0.35;
+  const shiftY = (wms.length % 5) * h * 1.2; // 겹쳐 보이지 않게 배치
+  wms.push({
+    id: nextWmId++,
+    x: clamp((meta.width - w) / 2 + shiftX, 0, meta.width - w),
+    y: clamp((meta.height - h) / 2 + shiftY, 0, meta.height - h),
+    w,
+    h,
+  });
+  renderBoxes();
+});
+$('clearWmBtn').addEventListener('click', () => {
+  wms = [];
+  $('preset').value = 'none';
+  renderBoxes();
 });
 $('wmMode').disabled = true;
+
+// ---------- PC 사양 감지 & 인라인 안내 (팝업 없이 선택 상자 아래에 표시) ----------
+const LEVELS = { ok: 0, warn: 1, bad: 2 };
+const LEVEL_TITLES = { ok: '✅ 원활 (권장)', warn: '⚠️ 주의', bad: '⛔ 사양 부족 · 권장 안 함 (원하면 실행은 가능)' };
+// 설치 용량보다 조금 작게 보고되므로 기준값에 여유를 둠
+const RAM_NEED = { 400: [3.5, 3.5], 480: [3.5, 7.5], 720: [7.5, 11.5], 1080: [7.5, 15] }; // [최소, 권장] GB
+
+function newVerdict() {
+  const verdict = { level: 'ok', lines: [] };
+  verdict.add = (level, text) => {
+    if (LEVELS[level] > LEVELS[verdict.level]) verdict.level = level;
+    verdict.lines.push(text);
+  };
+  return verdict;
+}
+
+function showVerdict(el, verdict) {
+  el.className = `compat ${verdict.level}`;
+  const title = document.createElement('strong');
+  title.textContent = LEVEL_TITLES[verdict.level];
+  el.replaceChildren(title, ...verdict.lines.map((text) => {
+    const p = document.createElement('p');
+    p.textContent = text;
+    return p;
+  }));
+}
+
+function checkHardware(v, width) {
+  if (!system) return v.add('warn', 'PC 사양을 아직 확인하지 못했습니다.');
+  const [min, good] = RAM_NEED[width];
+  if (system.ramGB < min) v.add('bad', `RAM ${system.ramGB}GB: 이 해상도에는 최소 ${Math.ceil(min)}GB 가 필요합니다.`);
+  else if (system.ramGB < good) v.add('warn', `RAM ${system.ramGB}GB: 이 해상도에는 ${Math.ceil(good)}GB 이상을 권장합니다.`);
+  if (system.cpuCores < 4) v.add('warn', `CPU ${system.cpuCores}코어: 변환이 오래 걸립니다.`);
+  else if (width >= 1080 && system.cpuCores < 8) v.add('warn', '1080p 는 CPU 8코어 이상을 권장합니다.');
+}
+
+function checkWatermarkMode(v, width, mode) {
+  if (!system || mode !== 'lama') return;
+  if (!system.lamaAvailable) return v.add('bad', 'LaMa 패키지가 없어 AI 정밀 복원을 쓸 수 없습니다. 빠른 복원을 선택하세요.');
+  if (!system.cudaAvailable) {
+    const why = system.gpu
+      ? 'GPU 는 있지만 설치된 PyTorch 가 CUDA 를 쓰지 못해(CPU 버전 등) AI 복원이 CPU 로 실행됩니다.'
+      : 'NVIDIA GPU 가 없어 AI 복원이 CPU 로 실행됩니다.';
+    const level = width >= 1080 && system.cpuCores < 8 ? 'bad' : 'warn';
+    return v.add(level, `${why} 워터마크가 크거나 구간이 길면 몇 분 이상 걸릴 수 있습니다.`);
+  }
+  const vram = system.gpu?.vramGB ?? 0;
+  if (vram && vram < 4) v.add(width >= 720 ? 'bad' : 'warn', `VRAM ${vram}GB: AI 복원에는 4GB 이상을 권장합니다.`);
+  else if (vram && vram < 8 && width >= 1080) v.add('warn', `VRAM ${vram}GB: 1080p AI 복원은 8GB 이상을 권장합니다.`);
+}
+
+function checkGif(v, width, targetMB, seconds) {
+  if (width >= 720 && targetMB === 5) {
+    v.add('warn', '고해상도 GIF는 5MB 이하로 맞추기 위해 화질/FPS가 크게 낮아질 수 있습니다 (표지용은 400×600, 고화질 보관은 MP4 또는 용량 제한 없음 추천).');
+  } else if (width >= 720 && targetMB === 0) {
+    v.add('warn', `고해상도 GIF를 용량 제한 없이 만들면 ${width >= 1080 ? '수십~수백' : '수십'}MB가 될 수 있습니다.`);
+  }
+  if (width >= 720 && seconds > 6) v.add('warn', `${seconds.toFixed(1)}초 구간은 고해상도에서 변환이 오래 걸립니다.`);
+}
+
+function updateCompat() {
+  const width = Number($('size').value.split('x')[0]);
+  const mode = $('wmMode').disabled ? 'none' : $('wmMode').value;
+
+  const wm = newVerdict();
+  checkWatermarkMode(wm, width, $('wmMode').value);
+  $('wmCompat').hidden = $('wmMode').value !== 'lama';
+  if (!wm.lines.length) wm.add('ok', 'AI 정밀 복원을 GPU 로 실행합니다.');
+  showVerdict($('wmCompat'), wm);
+
+  const all = newVerdict();
+  checkHardware(all, width);
+  checkWatermarkMode(all, width, mode);
+  checkGif(all, width, Number($('targetMB').value), end - start);
+  if (!all.lines.length) all.add('ok', '이 PC 에서 무리 없이 만들 수 있는 설정입니다.');
+  showVerdict($('sizeCompat'), all);
+
+  if (typeof updateMotionCompat === 'function') updateMotionCompat();
+}
+for (const id of ['size', 'wmMode', 'targetMB']) $(id).addEventListener('change', updateCompat);
+const showBoomerangHint = () => { $('boomerangHint').hidden = !$('boomerang').checked; };
+$('boomerang').addEventListener('change', showBoomerangHint);
+showBoomerangHint(); // 새로고침 시 브라우저가 체크 상태를 복원해도 안내를 맞춤
+
+function describeSystem() {
+  const gpu = system.gpu
+    ? `${system.gpu.name.replace(/^NVIDIA (GeForce )?/, '')} (VRAM ${system.gpu.vramGB}GB)`
+    : 'NVIDIA GPU 없음';
+  const ai = !system.lamaAvailable ? 'LaMa 미설치' : system.cudaAvailable ? 'AI 복원 GPU 사용' : 'AI 복원 CPU 실행';
+  return `감지된 사양: ${gpu} · RAM ${Math.round(system.ramGB)}GB · CPU ${system.cpuCores}코어 · ${ai}`;
+}
+
+fetch('/api/health')
+  .then((r) => r.json())
+  .then((data) => {
+    system = data;
+    $('systemInfo').textContent = describeSystem();
+    if (data.lamaAvailable === false) {
+      const option = $('wmMode').querySelector('option[value="lama"]');
+      option.disabled = true;
+      option.textContent += ' — 사용 불가';
+      if ($('wmMode').value === 'lama') $('wmMode').value = 'telea';
+    }
+    updateCompat();
+  })
+  .catch(() => { $('systemInfo').textContent = 'PC 사양을 확인하지 못했습니다.'; });
 
 // ---------- 재생 & 구간 ----------
 $('playBtn').addEventListener('click', () => {
@@ -294,6 +499,7 @@ function renderTime() {
   const length = end - start;
   $('lengthInfo').textContent =
     `선택 길이 ${length.toFixed(2)}초` + (length > 8 ? ' · 길면 용량이 커지고 변환이 오래 걸립니다.' : '');
+  updateCompat();
 }
 
 for (const [prefix, setter] of [['start', setStart], ['end', setEnd]]) {
@@ -317,6 +523,10 @@ function setBusy(value) {
   busy = value;
   $('convertBtn').disabled = value || !meta;
   $('fileInput').disabled = value;
+  $('motionBtn').disabled = value || !imgMeta;
+  $('imageInput').disabled = value;
+  $('endImageInput').disabled = value;
+  $('endImageRemove').disabled = value;
 }
 
 function formatBytes(bytes) {
@@ -331,8 +541,11 @@ $('convertBtn').addEventListener('click', async () => {
   video.pause();
   const status = $('convertStatus');
   const began = Date.now();
+  const mode = wms.length ? $('wmMode').value : 'none';
+  const ai = mode === 'lama' || mode === 'telea';
   const showElapsed = () => {
-    status.textContent = `⏳ GIF 만드는 중… ${Math.round((Date.now() - began) / 1000)}초`;
+    const sec = Math.round((Date.now() - began) / 1000);
+    status.textContent = ai ? `⏳ AI 워터마크 복원 및 GIF 생성 중… (${sec}초)` : `⏳ GIF 만드는 중… ${sec}초`;
   };
   showElapsed();
   const timer = setInterval(showElapsed, 1000);
@@ -346,13 +559,14 @@ $('convertBtn').addEventListener('click', async () => {
         startTime: start,
         endTime: end,
         crop,
-        watermark: wm,
-        watermarkMode: wm ? $('wmMode').value : 'none',
+        watermarks: wms.map(({ x, y, w, h }) => ({ x, y, w, h })),
+        watermarkMode: mode,
         size: $('size').value,
         fps: Number($('fps').value),
         colors: Number($('colors').value),
         dither: $('dither').value,
         targetMB: Number($('targetMB').value),
+        boomerang: $('boomerang').checked,
       }),
     });
     const data = await res.json();
@@ -367,29 +581,40 @@ $('convertBtn').addEventListener('click', async () => {
   }
 });
 
-function showResult(data) {
-  const s = data.settings;
-  $('resultImg').src = data.url;
-  $('downloadLink').href = data.downloadUrl;
+const WM_LABELS = { lama: 'LaMa AI 복원', telea: 'OpenCV 빠른 복원', delogo: 'delogo 흐림' };
 
-  const rows = [
-    ['용량', formatBytes(data.bytes)],
-    ['해상도', `${data.width}×${data.height}`],
-    ['구간', `${data.startTime.toFixed(2)} ~ ${data.endTime.toFixed(2)}초`],
-    ['설정', `${s.fps}FPS · ${s.colors}색 · 디더링 ${s.dither}`],
-    ['자동 압축', data.retries
-      ? `적용 (${data.retries}회 재변환, 처음 ${data.requested.fps}FPS · ${data.requested.colors}색)`
-      : data.targetMB ? '불필요 (첫 변환이 목표 이하)' : '사용 안 함'],
-    ['워터마크', data.delogo ? 'delogo 적용' : '적용 안 함'],
-    ['파일명', data.filename],
-  ];
-  $('resultMeta').replaceChildren(...rows.flatMap(([key, value]) => {
+function fillMeta(list, rows) {
+  list.replaceChildren(...rows.flatMap(([key, value]) => {
     const dt = document.createElement('dt');
     const dd = document.createElement('dd');
     dt.textContent = key;
     dd.textContent = value;
     return [dt, dd];
   }));
+}
+
+function compressionText(data) {
+  if (data.retries) return `적용 (${data.retries}회 재변환, 처음 ${data.requested.fps}FPS · ${data.requested.colors}색)`;
+  return data.targetMB ? '불필요 (첫 변환이 목표 이하)' : '사용 안 함';
+}
+
+function showResult(data) {
+  const s = data.settings;
+  $('resultImg').src = data.url;
+  $('downloadLink').href = data.downloadUrl;
+
+  fillMeta($('resultMeta'), [
+    ['용량', formatBytes(data.bytes)],
+    ['해상도', `${data.width}×${data.height}`],
+    ['구간', `${data.startTime.toFixed(2)} ~ ${data.endTime.toFixed(2)}초`],
+    ['설정', `${s.fps}FPS · ${s.colors}색 · 디더링 ${s.dither}`],
+    ['루프', data.boomerang ? '왕복(부메랑) 루프' : '일반 반복'],
+    ['자동 압축', compressionText(data)],
+    ['워터마크', data.watermarkCount
+      ? `${WM_LABELS[data.watermarkMode]} · ${data.watermarkCount}개`
+      : '적용 안 함'],
+    ['파일명', data.filename],
+  ]);
 
   $('resultWarn').hidden = data.targetMet;
   $('resultWarn').textContent =
@@ -398,11 +623,12 @@ function showResult(data) {
   $('result').scrollIntoView({ behavior: 'smooth' });
 }
 
-$('openFolderBtn').addEventListener('click', async () => {
+async function openOutputFolder(status) {
   try {
     const res = await fetch('/api/open-output', { method: 'POST' });
     if (!res.ok) throw new Error((await res.json()).error);
   } catch (err) {
-    alert(`폴더를 열 수 없습니다: ${err.message}`);
+    status.textContent = `⚠ 폴더를 열 수 없습니다: ${err.message}`;
   }
-});
+}
+$('openFolderBtn').addEventListener('click', () => openOutputFolder($('convertStatus')));
