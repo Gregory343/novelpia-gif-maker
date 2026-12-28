@@ -170,3 +170,39 @@ fieldset .check { margin: 0 0 6px; color: var(--text); }
 dl { display: grid; grid-template-columns: auto 1fr; gap: 6px 16px; }
 dt { color: var(--muted); }
 dd { margin: 0; }
+
+/* 모바일 접속 주소 */
+.remote-info { max-width: 1248px; margin: 12px auto 0; padding: 10px 14px; border: 1px solid var(--accent); border-radius: 10px; }
+.remote-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 8px; }
+.remote-row span { min-width: 76px; color: var(--muted); }
+.remote-row code { overflow-wrap: anywhere; user-select: all; }
+
+/* 휴대폰 화면 */
+@media (max-width: 720px) {
+  header { gap: 6px; padding: 12px 14px; }
+  header .system { width: 100%; margin-left: 0; }
+  .remote-info { margin: 10px 10px 0; }
+  .tabs { padding: 10px 10px 0; }
+  .tabs button { flex: 1; padding: 10px 6px; }
+  main { gap: 10px; padding: 10px; }
+  .column { gap: 10px; }
+  .panel { padding: 12px; }
+  button, .button { min-height: 44px; touch-action: manipulation; }
+  .button { display: inline-flex; align-items: center; justify-content: center; }
+  /* 16px 미만이면 iOS 가 입력할 때 화면을 확대함 */
+  select, input[type="number"] { min-height: 44px; font-size: 16px; }
+  input[type="range"] { min-height: 32px; }
+  .row > button:not(#playBtn), .row > .button { flex: 1 1 130px; }
+  .check { min-height: 32px; }
+  .check input { flex: none; width: 20px; height: 20px; }
+  #endImageRemove { width: 44px; }
+  #wmList button { min-height: 34px; }
+  /* 모서리 손잡이는 보이는 크기보다 넓게 터치 */
+  .box i { width: 18px; height: 18px; }
+  .box.wm-box i { width: 14px; height: 14px; }
+  .box i::after { content: ""; position: absolute; inset: -10px; }
+  .wm-box .wm-del { min-height: 0; width: 26px; height: 26px; line-height: 26px; font-size: 16px; }
+  .result { justify-content: center; }
+  .result > div:last-child { width: 100%; min-width: 0; }
+  dd { min-width: 0; overflow-wrap: anywhere; }
+}

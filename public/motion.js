@@ -109,6 +109,7 @@ function renderImageCrop() {
   const r = Math.round;
   drawBox($('imageCropBox'), imgCrop, imgMeta);
   $('imageCropInfo').textContent = `크롭: X ${r(imgCrop.x)}, Y ${r(imgCrop.y)}, 크기 ${r(imgCrop.w)}×${r(imgCrop.h)}`;
+  updateMotionCompat(); // '원본 해상도' 안내는 크롭 크기에 따라 달라짐
 }
 function fitImageStage() {
   if (!imgMeta || $('imageTab').hidden) return;
@@ -133,14 +134,15 @@ const selectedEffects = () => [...$('effects').querySelectorAll('input:checked')
 const duration = () => Number($('durationNum').value);
 
 function updateMotionCompat() {
-  const width = Number($('motionSize').value.split('x')[0]);
   const gif = $('motionFormat').value === 'gif';
   const v = newVerdict();
+  const width = describeSize(v, $('motionSize').value, imgCrop, imgMeta);
   checkHardware(v, width);
   if (gif) checkGif(v, width, 5, duration());
   // 모션 생성은 GPU 를 쓰지 않음
   if (width >= 1080 && selectedEffects().length >= 3) v.add('warn', '1080p 에서 효과를 3개 이상 겹치면 렌더링이 오래 걸립니다.');
-  if (!v.lines.length) v.add('ok', '이 PC 에서 무리 없이 만들 수 있는 설정입니다.');
+  if (gif && Number($('motionFps').value) >= 30) v.add('warn', HIGH_FPS_NOTE);
+  if (v.level === 'ok') v.lines.unshift('이 PC 에서 무리 없이 만들 수 있는 설정입니다.');
   if (gif && endImage) {
     v.lines.push('참고: 두 이미지 전환은 GIF 용량이 커지므로, 5MB 를 넘으면 FPS·색상이 자동으로 낮아집니다.');
   }
@@ -149,7 +151,7 @@ function updateMotionCompat() {
   }
   showVerdict($('motionCompat'), v);
 }
-for (const id of ['motionSize', 'motionFormat', 'motionType', 'effects']) $(id).addEventListener('change', updateMotionCompat);
+for (const id of ['motionSize', 'motionFps', 'motionFormat', 'motionType', 'effects']) $(id).addEventListener('change', updateMotionCompat);
 
 $('durationRange').addEventListener('input', (e) => {
   $('durationNum').value = e.target.value;
@@ -163,9 +165,9 @@ $('durationNum').addEventListener('change', (e) => {
 });
 
 // ---------- 생성 ----------
-const MOTION_LABELS = { none: '없음', zoomin: '줌인', zoomout: '줌아웃', breath: '숨쉬기', pan: '좌우 패닝' };
+const MOTION_LABELS = { none: '없음', zoomin: '줌인', zoomout: '줌아웃', breath: '숨쉬기', pan: '좌우 패닝', float: '부유 / 살짝 흔들림' };
 const TRANSITION_LABELS = { crossfade: '부드러운 페이드', dissolve_hold: '유지 후 전환' };
-const EFFECT_LABELS = { sparkle: '✨ 스파클', snow: '❄️ 눈', petals: '🌸 벚꽃', embers: '🔥 불씨', sweep: '🌟 빛줄기' };
+const EFFECT_LABELS = { sparkle: '✨ 스파클', snow: '❄️ 눈', petals: '🌸 벚꽃', embers: '🔥 불씨', sweep: '🌟 빛줄기', rain: '🌧️ 비', lightning: '⚡ 번개', mist: '🌫️ 안개', aura: '🔮 마력 오라', glow: '✨ 글로우', bokeh: '🫧 보케', droplets: '💧 물방울' };
 
 $('motionBtn').addEventListener('click', async () => {
   if (!imgMeta || busy) return;
@@ -190,7 +192,7 @@ $('motionBtn').addEventListener('click', async () => {
         intensity: $('intensity').value,
         size: $('motionSize').value,
         format: $('motionFormat').value,
-        fps: 15,
+        fps: Number($('motionFps').value),
         colors: 256,
         dither: 'sierra2_4a',
         targetMB: 5,

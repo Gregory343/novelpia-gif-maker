@@ -6,31 +6,36 @@ const os = require('os');
 const path = require('path');
 const fs = require('fs');
 const crypto = require('crypto');
+const net = require('net');
 const { spawn, execFile } = require('child_process');
 
 const PORT = Number(process.env.PORT) || 3456;
-const HOST = '127.0.0.1'; // 내 PC 에서만 접속 가능
+// 기본은 내 PC 에서만 접속 가능. ALLOW_REMOTE=1 이면 같은 사설망 / Tailscale 기기도 접속 가능
+const ALLOW_REMOTE = process.env.ALLOW_REMOTE === '1';
+const HOST = ALLOW_REMOTE ? '0.0.0.0' : '127.0.0.1';
 const ROOT = __dirname;
 const UPLOAD_DIR = path.join(ROOT, 'uploads');
 const OUTPUT_DIR = path.join(ROOT, 'output');
 const TEMP_DIR = path.join(ROOT, 'temp');
 const MAX_UPLOAD = 200 * 1024 * 1024;
 const MAX_IMAGE_UPLOAD = 30 * 1024 * 1024;
-const ALLOWED_EXT = ['.mp4', '.webm', '.mov'];
+const ALLOWED_EXT = ['.mp4', '.webm', '.mov', '.gif'];
 const IMAGE_EXT = ['.png', '.jpg', '.jpeg', '.webp'];
 const ID_RE = /^[0-9a-f-]{36}$/;
 const OUTPUT_RE = /^[A-Za-z0-9_-]+\.(gif|mp4)$/;
 
-const FPS_LIST = [10, 12, 15, 20, 24];
+const FPS_LIST = [10, 12, 15, 20, 24, 30, 50]; // 50 = GIF 최대(2cs 간격)
 const COLOR_LIST = [64, 128, 256];
 const DITHER_LIST = ['sierra2_4a', 'bayer', 'none'];
-const SIZE_LIST = ['400x600', '480x720', '720x1080', '1080x1620'];
+const SIZE_LIST = ['400x600', '480x720', '720x1080', '1080x1620', 'original'];
+// 'original'(크롭 크기 그대로)의 안전 상한: 2160×3240 (메모리 폭주 방지)
+const MAX_ORIGINAL_W = 2160;
 const TARGET_LIST = [0, 5, 10]; // MB (0 = 제한 없음)
 const MAX_RETRY = 3;
 const WM_MODES = ['lama', 'telea', 'delogo', 'none'];
 const MAX_WATERMARKS = 10;
-const MOTIONS = ['none', 'zoomin', 'zoomout', 'breath', 'pan'];
-const EFFECTS = ['sparkle', 'snow', 'petals', 'embers', 'sweep'];
+const MOTIONS = ['none', 'zoomin', 'zoomout', 'breath', 'pan', 'float'];
+const EFFECTS = ['sparkle', 'snow', 'petals', 'embers', 'sweep', 'rain', 'lightning', 'mist', 'aura', 'glow', 'bokeh', 'droplets'];
 const INTENSITIES = ['low', 'medium', 'high'];
 const TRANSITIONS = ['crossfade', 'dissolve_hold'];
 // 부메랑은 역재생을 위해 전체 프레임을 메모리에 올리므로 상한을 둠 (비압축 RGB 기준)
@@ -188,10 +193,14 @@ async function getMeta(file) {
   if (Math.abs(rotation) % 180 === 90) [width, height] = [height, width];
 
   // 영상 트랙 길이를 컨테이너 길이보다 우선 사용 (오디오가 더 긴 MP4 대응)
-  let duration = parseFloat(v.duration) || 0;
+  const fps = parseRate(v.avg_frame_rate) || parseRate(v.r_frame_rate);
+  // GIF 는 헤더 길이가 없거나 부정확할 수 있어 프레임별 시간(PTS + 지연)을 우선 사용
+  const gif = v.codec_name === 'gif';
+  let duration = gif ? await probeDurationByPackets(file, v.index) : parseFloat(v.duration) || 0;
+  if (!duration && gif && Number(v.nb_frames) > 0 && fps) duration = Number(v.nb_frames) / fps;
+  if (!duration) duration = parseFloat(v.duration) || 0;
   if (!duration) duration = await probeDurationByPackets(file, v.index);
   if (!duration) duration = parseFloat(info.format?.duration) || 0;
-  const fps = parseRate(v.avg_frame_rate) || parseRate(v.r_frame_rate);
 
   return {
     streamIndex: v.index,
@@ -282,26 +291,49 @@ function toOutputBox(box, crop, outW, outH) {
 const cropFilter = (c) => `crop=${c.w}:${c.h}:${c.x}:${c.y}:exact=1`;
 const scaleFilter = (w, h) => `scale=${w}:${h}:flags=lanczos`;
 
+// GIF 의 투명 픽셀은 검정 배경에 합성 (이미지 탭과 동일)
+const GIF_FLATTEN = ['format=gbrap', 'premultiply=inplace=1'];
+
+// GIF 는 -ss 탐색이 부정확하므로 처음부터 디코딩한 뒤 필터(trim)로 구간을 자름
+const seekArgs = ({ input, start, length, gif }) => (gif
+  ? ['-i', input]
+  : ['-ss', String(start), '-t', String(length), '-i', input]);
+
+// 원본 → (delogo) → 크롭 → (GIF 구간 자르기) → FPS → 크기
+function sourceFilters({ gif, start, end, delogos = [], crop, outW, outH, fps }) {
+  return [
+    ...(gif ? GIF_FLATTEN : []),
+    'format=yuv444p',
+    ...delogos.map((d) => `delogo=x=${d.x}:y=${d.y}:w=${d.w}:h=${d.h}`),
+    cropFilter(crop),
+    // GIF 지연은 10ms 단위라 100FPS 로 펼치면 시간 손실 없이, 시작 시점에 표시 중인 프레임부터 자를 수 있음.
+    // 그 뒤 round=up 으로 FPS 를 맞추면 각 시각에 실제 표시 중인 프레임이 뽑히고, 짧은 구간도 1프레임 이상 남음
+    ...(gif ? [
+      'fps=100',
+      `trim=start=${Math.floor(Math.round(start * 1000) / 10) / 100}:end=${end}`,
+      'setpts=PTS-STARTPTS',
+      `fps=${fps}:round=up`,
+    ] : [`fps=${fps}`]),
+    scaleFilter(outW, outH),
+    'setsar=1',
+  ];
+}
+
 // AI 복원용 중간 영상: 구간·크롭·FPS·크기를 미리 적용 (색 변환 오차가 없도록 무손실 RGB)
-async function makeStage({ input, streamIndex, output, start, length, crop, outW, outH, fps }) {
-  const chain = ['format=yuv444p', cropFilter(crop), `fps=${fps}`, scaleFilter(outW, outH), 'setsar=1'].join(',');
-  await ffmpeg(['-ss', String(start), '-t', String(length), '-i', input, '-map', `0:${streamIndex}`,
+async function makeStage(job) {
+  const { streamIndex, output } = job;
+  const chain = sourceFilters({ ...job, delogos: [] }).join(',');
+  await ffmpeg([...seekArgs(job), '-map', `0:${streamIndex}`,
     '-vf', chain, '-an', '-c:v', 'libx264rgb', '-preset', 'ultrafast', '-crf', '0', '-pix_fmt', 'bgr24', output]);
 }
 
 // prepared=true 이면 input 은 구간·크롭·크기가 이미 적용된 clean.mp4 (FPS 만 다시 적용)
-async function makeGif({ input, streamIndex, output, start, length, delogos, crop, outW, outH, prepared, boomerang, fps, colors, dither }) {
-  const filters = ['format=yuv444p'];
-  if (prepared) {
-    filters.push(`fps=${fps}`, 'setsar=1');
-  } else {
-    for (const d of delogos) filters.push(`delogo=x=${d.x}:y=${d.y}:w=${d.w}:h=${d.h}`);
-    filters.push(cropFilter(crop), `fps=${fps}`, scaleFilter(outW, outH), 'setsar=1');
-  }
-  const chain = filters.join(',');
+async function makeGif(job) {
+  const { input, streamIndex, output, prepared, boomerang, fps, colors, dither } = job;
+  const chain = (prepared ? ['format=yuv444p', `fps=${fps}`, 'setsar=1'] : sourceFilters(job)).join(',');
   const palette = path.join(TEMP_DIR, `${crypto.randomUUID()}.png`);
   const tmpGif = path.join(TEMP_DIR, `${crypto.randomUUID()}.gif`);
-  const seek = prepared ? ['-i', input] : ['-ss', String(start), '-t', String(length), '-i', input];
+  const seek = prepared ? ['-i', input] : seekArgs(job);
   const ditherOpt = dither === 'bayer' ? 'bayer:bayer_scale=3' : dither;
   const vSel = prepared ? '0:0' : `0:${streamIndex}`;
   // 정재생 + 역재생. 반환점과 루프 연결부에서 같은 프레임이 두 번 나오지 않도록 역재생의 양 끝을 뺌
@@ -313,7 +345,8 @@ async function makeGif({ input, streamIndex, output, start, length, delogos, cro
 
   try {
     // 1단계: 최적 팔레트 생성 (선택된 영상 트랙 고정)
-    await ffmpeg([...seek, '-map', vSel, '-vf', `${chain},palettegen=max_colors=${colors}:stats_mode=diff`,
+    // GIF 입력은 장면이 뚝 바뀌는 경우가 많아, diff 모드에서 마지막 장면의 색이 빠지지 않도록 full 사용
+    await ffmpeg([...seek, '-map', vSel, '-vf', `${chain},palettegen=max_colors=${colors}:stats_mode=${job.gif ? 'full' : 'diff'}`,
       '-frames:v', '1', '-update', '1', palette]);
     // 2단계: 팔레트를 적용해 임시 GIF 생성 후 성공 시에만 최종 위치로 이동
     await ffmpeg([...seek, '-i', palette,
@@ -323,8 +356,7 @@ async function makeGif({ input, streamIndex, output, start, length, delogos, cro
     fs.renameSync(tmpGif, output);
     return size;
   } finally {
-    fs.rmSync(palette, { force: true });
-    fs.rmSync(tmpGif, { force: true });
+    removeFiles([palette, tmpGif]);
   }
 }
 
@@ -377,7 +409,14 @@ async function makeGifWithinTarget(job, initial, targetBytes) {
       settings = next;
       retries += 1;
       const candPath = nextTmp();
-      const candBytes = await makeGif({ ...job, output: candPath, ...settings });
+      let candBytes;
+      try {
+        candBytes = await makeGif({ ...job, output: candPath, ...settings });
+      } catch (err) {
+        // 재압축이 실패해도 앞서 성공한 최선의 결과는 살림
+        console.error(`재압축 ${retries}회차 실패, 이전 결과를 사용합니다: ${err.message}`);
+        break;
+      }
       if (candBytes < bestBytes) {
         bestPath = candPath;
         bestBytes = candBytes;
@@ -388,8 +427,15 @@ async function makeGifWithinTarget(job, initial, targetBytes) {
     fs.renameSync(bestPath, finalOutput);
     return { bytes: bestBytes, settings: bestSettings, retries };
   } finally {
-    for (const p of temps) fs.rmSync(p, { force: true });
+    removeFiles(temps);
   }
+}
+
+// 출력 크기. 'original' 은 보정된 크롭 크기 그대로 (safeCrop 의 너비는 4의 배수라 높이도 짝수)
+function outputSize(size, crop) {
+  if (size !== 'original') return size.split('x').map(Number);
+  const w = Math.min(crop.w, MAX_ORIGINAL_W);
+  return [w, (w / 2) * 3];
 }
 
 // GIF 옵션 (허용 목록 밖의 값은 기본값)
@@ -417,14 +463,56 @@ function removeFiles(files) {
   }
 }
 
+// ---------- 네트워크 ----------
+const isTailscaleIp = (ip) => {
+  const [a, b] = ip.split('.').map(Number);
+  return net.isIPv4(ip) && a === 100 && b >= 64 && b <= 127;
+};
+const isLanIp = (ip) => {
+  const [a, b] = ip.split('.').map(Number);
+  return net.isIPv4(ip) && (a === 10 || (a === 192 && b === 168) || (a === 172 && b >= 16 && b <= 31));
+};
+const VIRTUAL_ADAPTER_RE = /vEthernet|WSL|Hyper-V|VirtualBox|VMware|docker/i;
+
+// 휴대폰에서 접속할 주소. 원격 모드가 아니면 접속할 수 없으므로 비움
+function remoteUrls() {
+  const lanUrls = [];
+  const tailscaleUrls = [];
+  if (ALLOW_REMOTE) {
+    for (const [name, list] of Object.entries(os.networkInterfaces())) {
+      for (const { address, family, internal } of list || []) {
+        if (internal || (family !== 'IPv4' && family !== 4)) continue;
+        const url = `http://${address}:${PORT}`;
+        if (isTailscaleIp(address)) tailscaleUrls.push(url);
+        else if (isLanIp(address) && !VIRTUAL_ADAPTER_RE.test(name)) lanUrls.push(url);
+      }
+    }
+  }
+  return { lanUrls, tailscaleUrls };
+}
+
 // ---------- 웹 서버 ----------
 const app = express();
 
 // 다른 웹사이트가 이 로컬 서버를 몰래 호출하지 못하도록 차단
 const LOCAL_HOSTS = [`localhost:${PORT}`, `127.0.0.1:${PORT}`];
+function isAllowedHost(host) {
+  if (LOCAL_HOSTS.includes(host)) return true;
+  if (!ALLOW_REMOTE || typeof host !== 'string' || !host.endsWith(`:${PORT}`)) return false;
+  const name = host.slice(0, -`:${PORT}`.length).toLowerCase();
+  return isLanIp(name) || isTailscaleIp(name) || /^([a-z0-9-]+\.)+ts\.net$/.test(name);
+}
+// Host 헤더는 꾸밀 수 있으므로, 원격 모드에서는 접속한 쪽의 IP 도 사설망 / Tailscale 인지 확인
+function isAllowedClient(address = '') {
+  const ip = address.replace(/^::ffff:/, '');
+  return ip === '::1' || ip.startsWith('127.') || isLanIp(ip) || isTailscaleIp(ip);
+}
 app.use((req, res, next) => {
-  const origin = req.headers.origin;
-  if (!LOCAL_HOSTS.includes(req.headers.host) || (origin && !LOCAL_HOSTS.some((h) => origin === `http://${h}`))) {
+  const { origin, host } = req.headers;
+  // Origin 은 접속한 주소와 같아야 함 (localhost ↔ 127.0.0.1 은 서로 허용)
+  const originOk = !origin || origin === `http://${host}`
+    || (LOCAL_HOSTS.includes(host) && LOCAL_HOSTS.some((h) => origin === `http://${h}`));
+  if (!isAllowedClient(req.socket.remoteAddress) || !isAllowedHost(host) || !originOk) {
     return res.status(403).json({ error: '허용되지 않은 접근입니다.' });
   }
   next();
@@ -442,7 +530,7 @@ const upload = multer({
   limits: { fileSize: MAX_UPLOAD, files: 1 },
   fileFilter: (req, file, cb) => {
     const ok = ALLOWED_EXT.includes(path.extname(file.originalname).toLowerCase());
-    cb(ok ? null : new Error('MP4, WebM, MOV 파일만 업로드할 수 있습니다.'), ok);
+    cb(ok ? null : new Error('MP4, WebM, MOV, GIF 파일만 업로드할 수 있습니다.'), ok);
   },
 });
 
@@ -455,6 +543,8 @@ app.get('/api/health', async (req, res) => {
     ramGB: Math.round((os.totalmem() / 1024 ** 3) * 10) / 10,
     gpu,
     ...py,
+    remoteEnabled: ALLOW_REMOTE,
+    ...remoteUrls(),
   });
 });
 
@@ -467,12 +557,14 @@ app.post('/api/upload', upload.single('video'), async (req, res) => {
     const meta = await getMeta(req.file.path);
 
     // 브라우저가 재생하지 못하는 형식이거나 멀티 영상 트랙이면 미리보기용 단일 트랙 MP4 생성
-    const playable = meta.videoCount === 1
+    // GIF 는 <video> 로 탐색할 수 없으므로 항상 생성
+    const gif = meta.codec === 'gif' || path.extname(req.file.filename) === '.gif';
+    const playable = !gif && meta.videoCount === 1
       && ['h264', 'vp8', 'vp9', 'av1'].includes(meta.codec)
       && ['yuv420p', 'yuvj420p'].includes(meta.pixFmt);
     if (!playable) {
       await ffmpeg(['-i', req.file.path, '-map', `0:${meta.streamIndex}`,
-        '-vf', 'scale=trunc(iw/2)*2:trunc(ih/2)*2,format=yuv420p',
+        '-vf', [...(gif ? [...GIF_FLATTEN, 'fps=50'] : []), 'scale=trunc(iw/2)*2:trunc(ih/2)*2', 'format=yuv420p'].join(','),
         '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '23', '-an', '-movflags', '+faststart',
         previewTmp]);
       fs.renameSync(previewTmp, previewFinal);
@@ -517,16 +609,17 @@ app.post('/api/convert', async (req, res) => {
     const startMs = Math.round(Math.max(0, num(body.startTime, 0)) * 1000);
     const endRaw = Math.min(duration, num(body.endTime, duration));
     const endMs = Number.isFinite(endRaw) ? Math.round(endRaw * 1000) : NaN;
-    if (!Number.isFinite(endMs) || endMs - startMs < 100) {
-      return res.status(400).json({ error: '구간이 올바르지 않습니다. 끝 시간은 시작 시간보다 0.1초 이상 뒤여야 합니다.' });
+    // 0.1초보다 짧은 GIF 는 전체 길이를 최소 구간으로 인정
+    const minMs = Math.min(100, Math.max(10, Math.round(duration * 1000)));
+    if (!Number.isFinite(endMs) || endMs - startMs < minMs) {
+      return res.status(400).json({ error: `구간이 올바르지 않습니다. 끝 시간은 시작 시간보다 ${minMs / 1000}초 이상 뒤여야 합니다.` });
     }
     const start = startMs / 1000;
     const end = endMs / 1000;
 
-    const size = pick(body.size, SIZE_LIST, '400x600');
-    const [outW, outH] = size.split('x').map(Number);
     const { targetMB, settings: requested } = gifOptions(body);
     const crop = safeCrop(body.crop, meta.width, meta.height);
+    const [outW, outH] = outputSize(pick(body.size, SIZE_LIST, '400x600'), crop);
 
     const mode = body.watermarkMode ?? 'lama';
     if (!WM_MODES.includes(mode)) return res.status(400).json({ error: '알 수 없는 워터마크 제거 방식입니다.' });
@@ -549,7 +642,8 @@ app.post('/api/convert', async (req, res) => {
     const filename = outputName('gif');
     const output = path.join(OUTPUT_DIR, filename);
     const targetBytes = targetMB * 1024 * 1024;
-    let job = { input, streamIndex: meta.streamIndex, output, start, length, delogos, crop, outW, outH, boomerang };
+    const gif = meta.codec === 'gif';
+    let job = { input, gif, streamIndex: meta.streamIndex, output, start, end, length, delogos, crop, outW, outH, boomerang };
 
     // AI 복원은 한 번만 하고, 재압축은 복원된 clean.mp4 를 재사용
     if (aiBoxes.length) {
@@ -654,7 +748,6 @@ app.post('/api/motion', async (req, res) => {
       return res.status(400).json({ error: '모션 설정이 올바르지 않습니다.' });
     }
     const duration = Math.round(clamp(num(body.duration, 4), 2, 6) * 10) / 10;
-    const [width, height] = pick(body.size, SIZE_LIST, '400x600').split('x').map(Number);
     const { targetMB, settings: requested } = gifOptions(body);
 
     // PNG 헤더(IHDR)에서 원본 크기를 읽어 크롭을 보정
@@ -662,10 +755,11 @@ app.post('/api/motion', async (req, res) => {
     const fd = fs.openSync(input, 'r');
     try { fs.readSync(fd, header, 0, 24, 0); } finally { fs.closeSync(fd); }
     const crop = safeCrop(body.crop, header.readUInt32BE(16), header.readUInt32BE(20));
+    const [width, height] = outputSize(pick(body.size, SIZE_LIST, '400x600'), crop);
 
     const filename = outputName(format);
     const output = path.join(OUTPUT_DIR, filename);
-    const fps = format === 'mp4' ? MP4_FPS : requested.fps;
+    const fps = format === 'mp4' ? Math.max(MP4_FPS, requested.fps) : requested.fps;
     const rendered = path.join(TEMP_DIR, `${crypto.randomUUID()}_motion.mp4`);
     tempFiles.push(rendered);
     const params = { crop, width, height, fps, duration, motion, effects: [...new Set(effects)], intensity };
@@ -770,6 +864,14 @@ app.listen(PORT, HOST, (err) => {
     return;
   }
   console.log(`노벨피아 GIF 메이커 실행 중: http://localhost:${PORT}`);
+  if (ALLOW_REMOTE) {
+    const { lanUrls, tailscaleUrls } = remoteUrls();
+    console.log('\n======== 📱 모바일 접속 주소 ========');
+    console.log(`  집 와이파이 : ${lanUrls.join('  ') || '(찾지 못함)'}`);
+    console.log(`  Tailscale   : ${tailscaleUrls.join('  ') || '(찾지 못함 - Tailscale 설치·로그인 후 다시 실행)'}`);
+    console.log('  ※ 비밀번호가 없습니다. 공용 와이파이에서는 원격 모드를 켜지 마세요.');
+    console.log('=====================================\n');
+  }
   console.log('종료하려면 이 창을 닫거나 Ctrl+C 를 누르세요.');
   openBrowser();
 });

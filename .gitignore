@@ -2,6 +2,9 @@ node_modules/
 uploads/
 output/
 temp/
+__pycache__/
+*.pyc
+config.local.json
 *.log
 .DS_Store
 Thumbs.db

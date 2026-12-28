@@ -41,8 +41,8 @@ $('fileInput').addEventListener('change', (e) => {
 function uploadFile(file) {
   if (busy) return;
   const status = $('uploadStatus');
-  if (!/\.(mp4|webm|mov)$/i.test(file.name)) {
-    status.textContent = '⚠ MP4, WebM, MOV 파일만 지원합니다.';
+  if (!/\.(mp4|webm|mov|gif)$/i.test(file.name)) {
+    status.textContent = '⚠ MP4, WebM, MOV, GIF 파일만 지원합니다.';
     return;
   }
   if (file.size > 200 * 1024 * 1024) {
@@ -361,7 +361,8 @@ function showVerdict(el, verdict) {
 
 function checkHardware(v, width) {
   if (!system) return v.add('warn', 'PC 사양을 아직 확인하지 못했습니다.');
-  const [min, good] = RAM_NEED[width];
+  // 원본 해상도처럼 표에 없는 너비는 그 이상인 가장 가까운 단계를 적용
+  const [min, good] = RAM_NEED[[400, 480, 720].find((tier) => width <= tier) ?? 1080];
   if (system.ramGB < min) v.add('bad', `RAM ${system.ramGB}GB: 이 해상도에는 최소 ${Math.ceil(min)}GB 가 필요합니다.`);
   else if (system.ramGB < good) v.add('warn', `RAM ${system.ramGB}GB: 이 해상도에는 ${Math.ceil(good)}GB 이상을 권장합니다.`);
   if (system.cpuCores < 4) v.add('warn', `CPU ${system.cpuCores}코어: 변환이 오래 걸립니다.`);
@@ -392,8 +393,38 @@ function checkGif(v, width, targetMB, seconds) {
   if (width >= 720 && seconds > 6) v.add('warn', `${seconds.toFixed(1)}초 구간은 고해상도에서 변환이 오래 걸립니다.`);
 }
 
+// 선택한 해상도의 출력 크기. 'original' 은 서버(safeCrop)와 같은 방식으로 크롭 크기를 보정, 업로드 전이면 null
+const MAX_ORIGINAL_W = 2160;
+function outputSize(value, box, media) {
+  if (value !== 'original') {
+    const [w, h] = value.split('x').map(Number);
+    return { w, h };
+  }
+  if (!media || !box.w) return null;
+  const maxW = Math.floor(Math.min(media.width, (media.height * 2) / 3) / 4) * 4;
+  const w = Math.min(clamp(Math.round(box.w / 4) * 4, 4, maxW), MAX_ORIGINAL_W);
+  return { w, h: (w / 2) * 3 };
+}
+
+// 'original' 안내 문구를 추가하고, 사양 판단에 쓸 너비를 돌려줌
+function describeSize(v, value, box, media) {
+  const size = outputSize(value, box, media);
+  if (value !== 'original') return size.w;
+  if (!size) {
+    v.lines.push('파일을 올리면 크롭 크기를 기준으로 RAM·용량을 안내합니다.');
+    return 400;
+  }
+  v.lines.push(`원본 해상도 유지: 출력 ${size.w}×${size.h} (크롭 ${Math.round(box.w)}×${Math.round(box.h)} 기준)`);
+  if (box.w > MAX_ORIGINAL_W + 2) v.add('warn', '크롭이 너무 커서 안전 상한 2160×3240 으로 줄여 만듭니다.');
+  else if (size.w > 1080) v.add('warn', '1080p 보다 큰 출력은 RAM 을 많이 쓰고 오래 걸리며 GIF 용량이 매우 커집니다.');
+  return size.w;
+}
+
+const HIGH_FPS_NOTE = '높은 FPS는 부드럽지만 GIF 용량이 크게 늘어나므로, 5MB 이하 자동 맞춤 시 FPS가 자동으로 낮아질 수 있습니다.';
+
 function updateCompat() {
-  const width = Number($('size').value.split('x')[0]);
+  const sizeNote = newVerdict();
+  const width = describeSize(sizeNote, $('size').value, crop, meta);
   const mode = $('wmMode').disabled ? 'none' : $('wmMode').value;
 
   const wm = newVerdict();
@@ -402,16 +433,17 @@ function updateCompat() {
   if (!wm.lines.length) wm.add('ok', 'AI 정밀 복원을 GPU 로 실행합니다.');
   showVerdict($('wmCompat'), wm);
 
-  const all = newVerdict();
+  const all = sizeNote;
   checkHardware(all, width);
   checkWatermarkMode(all, width, mode);
   checkGif(all, width, Number($('targetMB').value), end - start);
-  if (!all.lines.length) all.add('ok', '이 PC 에서 무리 없이 만들 수 있는 설정입니다.');
+  if (Number($('fps').value) >= 30) all.add('warn', HIGH_FPS_NOTE);
+  if (all.level === 'ok') all.lines.unshift('이 PC 에서 무리 없이 만들 수 있는 설정입니다.');
   showVerdict($('sizeCompat'), all);
 
   if (typeof updateMotionCompat === 'function') updateMotionCompat();
 }
-for (const id of ['size', 'wmMode', 'targetMB']) $(id).addEventListener('change', updateCompat);
+for (const id of ['size', 'wmMode', 'targetMB', 'fps']) $(id).addEventListener('change', updateCompat);
 const showBoomerangHint = () => { $('boomerangHint').hidden = !$('boomerang').checked; };
 $('boomerang').addEventListener('change', showBoomerangHint);
 showBoomerangHint(); // 새로고침 시 브라우저가 체크 상태를 복원해도 안내를 맞춤
@@ -429,6 +461,7 @@ fetch('/api/health')
   .then((data) => {
     system = data;
     $('systemInfo').textContent = describeSystem();
+    if (data.remoteEnabled === true) showRemoteInfo(data);
     if (data.lamaAvailable === false) {
       const option = $('wmMode').querySelector('option[value="lama"]');
       option.disabled = true;
@@ -438,6 +471,63 @@ fetch('/api/health')
     updateCompat();
   })
   .catch(() => { $('systemInfo').textContent = 'PC 사양을 확인하지 못했습니다.'; });
+
+// ---------- 모바일 / 원격 접속 ----------
+// 다른 기기에서 접속 중이면 PC 의 폴더를 여는 버튼은 숨김 (다운로드 버튼 사용)
+if (!['localhost', '127.0.0.1'].includes(location.hostname)) {
+  for (const id of ['openFolderBtn', 'motionFolderBtn']) $(id).hidden = true;
+}
+
+// http://IP 주소에서는 navigator.clipboard 를 쓸 수 없어 예전 방식으로도 시도
+async function copyText(text) {
+  if (navigator.clipboard && window.isSecureContext) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch { /* 아래 방식으로 다시 시도 */ }
+  }
+  const area = document.createElement('textarea');
+  area.value = text;
+  area.readOnly = true;
+  area.style.position = 'fixed';
+  area.style.opacity = '0';
+  document.body.appendChild(area);
+  area.select();
+  area.setSelectionRange(0, text.length);
+  const ok = document.execCommand('copy');
+  area.remove();
+  return ok;
+}
+
+function showRemoteInfo({ lanUrls = [], tailscaleUrls = [] }) {
+  const title = document.createElement('strong');
+  title.textContent = '📱 모바일 접속 주소 (집 와이파이 / Tailscale)';
+  const entries = [...lanUrls.map((url) => ['집 와이파이', url]), ...tailscaleUrls.map((url) => ['Tailscale', url])];
+  const rows = entries.map(([label, url]) => {
+    const row = document.createElement('div');
+    row.className = 'remote-row';
+    const name = document.createElement('span');
+    name.textContent = label;
+    const code = document.createElement('code');
+    code.textContent = url;
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.textContent = '복사';
+    button.addEventListener('click', async () => {
+      button.textContent = (await copyText(url)) ? '✅ 복사됨' : '길게 눌러 복사';
+      setTimeout(() => { button.textContent = '복사'; }, 2000);
+    });
+    row.append(name, code, button);
+    return row;
+  });
+  if (!entries.length) {
+    const none = document.createElement('div');
+    none.textContent = '접속 주소를 찾지 못했습니다. PC 의 와이파이 / Tailscale 연결을 확인하세요.';
+    rows.push(none);
+  }
+  $('remoteInfo').replaceChildren(title, ...rows);
+  $('remoteInfo').hidden = false;
+}
 
 // ---------- 재생 & 구간 ----------
 $('playBtn').addEventListener('click', () => {
@@ -471,22 +561,25 @@ $('seek').addEventListener('input', (e) => {
   video.currentTime = Number(e.target.value);
 });
 
-const MIN_MS = 100;
 const toMs = (sec) => Math.round(sec * 1000);
+// 0.1초보다 짧은 GIF 는 전체 길이가 최소 구간 (server.js 와 같은 식)
+const minLengthMs = () => Math.min(100, Math.max(10, Math.round(meta.duration * 1000)));
 function setStart(value) {
   const maxMs = toMs(meta.duration);
-  let sMs = clamp(toMs(value), 0, Math.max(0, maxMs - MIN_MS));
+  const minMs = minLengthMs();
+  let sMs = clamp(toMs(value), 0, Math.max(0, maxMs - minMs));
   let eMs = toMs(end);
-  if (eMs < sMs + MIN_MS) eMs = Math.min(maxMs, sMs + MIN_MS);
+  if (eMs < sMs + minMs) eMs = Math.min(maxMs, sMs + minMs);
   start = sMs / 1000;
   end = eMs / 1000;
   renderTime();
 }
 function setEnd(value) {
   const maxMs = toMs(meta.duration);
-  let eMs = clamp(toMs(value), Math.min(MIN_MS, maxMs), maxMs);
+  const minMs = minLengthMs();
+  let eMs = clamp(toMs(value), Math.min(minMs, maxMs), maxMs);
   let sMs = toMs(start);
-  if (sMs > eMs - MIN_MS) sMs = Math.max(0, eMs - MIN_MS);
+  if (sMs > eMs - minMs) sMs = Math.max(0, eMs - minMs);
   start = sMs / 1000;
   end = eMs / 1000;
   renderTime();

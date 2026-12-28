@@ -14,17 +14,19 @@
     <span id="systemInfo" class="system" role="status">PC 사양 확인 중…</span>
   </header>
 
+  <div id="remoteInfo" class="remote-info" hidden></div>
+
   <nav class="tabs" role="tablist">
-    <button type="button" role="tab" id="tabVideo" aria-selected="true" aria-controls="videoTab">영상 → 표지 GIF</button>
+    <button type="button" role="tab" id="tabVideo" aria-selected="true" aria-controls="videoTab">영상 · GIF → 표지 변환</button>
     <button type="button" role="tab" id="tabImage" aria-selected="false" aria-controls="imageTab">이미지 → 4초 모션 표지</button>
   </nav>
 
   <main id="videoTab" role="tabpanel" aria-labelledby="tabVideo">
     <section class="column">
       <label id="dropzone" class="panel dropzone">
-        <input id="fileInput" type="file" accept=".mp4,.webm,.mov,video/mp4,video/webm,video/quicktime" hidden>
-        <strong>영상을 여기로 끌어다 놓거나 클릭해서 선택</strong>
-        <small>MP4 · WebM · MOV, 최대 200MB</small>
+        <input id="fileInput" type="file" accept="video/mp4,video/webm,video/quicktime,image/gif,.mp4,.webm,.mov,.gif" hidden>
+        <strong>영상 · GIF 를 여기로 끌어다 놓거나 클릭해서 선택</strong>
+        <small>MP4 · WebM · MOV · GIF, 최대 200MB</small>
         <small id="uploadStatus" role="status"></small>
       </label>
 
@@ -112,13 +114,14 @@
             <option value="480x720">480p (480×720)</option>
             <option value="720x1080">720p (720×1080 · HD)</option>
             <option value="1080x1620">1080p (1080×1620 · Full HD)</option>
+            <option value="original">원본 해상도 유지 (크롭 그대로)</option>
           </select>
         </label>
         <div id="sizeCompat" class="compat" role="status"></div>
         <div class="grid">
           <label>FPS
             <select id="fps">
-              <option>10</option><option>12</option><option selected>15</option><option>20</option><option>24</option>
+              <option>10</option><option>12</option><option selected>15</option><option>20</option><option>24</option><option>30</option><option value="50">50 (GIF 최대)</option>
             </select>
           </label>
           <label>색상 수
@@ -222,6 +225,7 @@
             <option value="zoomout">부드러운 줌아웃</option>
             <option value="breath">숨쉬기 (호흡 줌 루프)</option>
             <option value="pan">좌우 패닝</option>
+            <option value="float">부유 / 살짝 흔들림</option>
           </select>
         </label>
         <fieldset id="effects">
@@ -231,6 +235,13 @@
           <label class="check"><input type="checkbox" value="petals"> 🌸 벚꽃잎 날리기</label>
           <label class="check"><input type="checkbox" value="embers"> 🔥 불씨/불티 올라가기</label>
           <label class="check"><input type="checkbox" value="sweep"> 🌟 은은한 빛줄기 통과</label>
+          <label class="check"><input type="checkbox" value="rain"> 🌧️ 비 내리기</label>
+          <label class="check"><input type="checkbox" value="lightning"> ⚡ 번개 / 마법 섬광</label>
+          <label class="check"><input type="checkbox" value="mist"> 🌫️ 몽환 안개</label>
+          <label class="check"><input type="checkbox" value="aura"> 🔮 마력 오라 입자</label>
+          <label class="check"><input type="checkbox" value="glow"> ✨ 글로우 맥동</label>
+          <label class="check"><input type="checkbox" value="bokeh"> 🫧 보케 (빛망울)</label>
+          <label class="check"><input type="checkbox" value="droplets"> 💧 물방울 맺힘</label>
         </fieldset>
         <label>효과 강도
           <select id="intensity">
@@ -255,6 +266,12 @@
             <option value="480x720">480p (480×720)</option>
             <option value="720x1080">720p (720×1080 · HD)</option>
             <option value="1080x1620">1080p (1080×1620 · Full HD)</option>
+            <option value="original">원본 해상도 유지 (크롭 그대로)</option>
+          </select>
+        </label>
+        <label>FPS (MP4 는 최소 30FPS)
+          <select id="motionFps">
+            <option>10</option><option>12</option><option selected>15</option><option>20</option><option>24</option><option>30</option><option value="50">50 (GIF 최대)</option>
           </select>
         </label>
         <div id="motionCompat" class="compat" role="status"></div>

@@ -25,10 +25,11 @@ TAU = math.pi * 2
 ZOOM = 0.12        # 줌 인/아웃 폭
 BREATH = 0.06      # 호흡 줌 폭
 PAN_ZOOM = 1.12    # 패닝할 때 확보하는 여유
+FLOAT_ZOOM = 1.07  # 부유 모션이 흔들릴 여유
 FADE = 0.25        # 줌 인/아웃 루프 연결용 디졸브 구간
 INTENSITY = {"low": 0.5, "medium": 1.0, "high": 1.8}
-MOTIONS = ["none", "zoomin", "zoomout", "breath", "pan"]
-EFFECTS = ["sparkle", "snow", "petals", "embers", "sweep"]
+MOTIONS = ["none", "zoomin", "zoomout", "breath", "pan", "float"]
+EFFECTS = ["sparkle", "snow", "petals", "embers", "sweep", "rain", "lightning", "mist", "aura", "glow", "bokeh", "droplets"]
 TRANSITIONS = ["crossfade", "dissolve_hold"]
 
 
@@ -60,7 +61,8 @@ class Camera:
 
     def __init__(self, image, crop, width, height, motion):
         self.width, self.height, self.motion = width, height, motion
-        self.max_zoom = {"zoomin": 1 + ZOOM, "zoomout": 1 + ZOOM, "breath": 1 + BREATH, "pan": PAN_ZOOM}.get(motion, 1.0)
+        self.max_zoom = {"zoomin": 1 + ZOOM, "zoomout": 1 + ZOOM, "breath": 1 + BREATH, "pan": PAN_ZOOM,
+                         "float": FLOAT_ZOOM}.get(motion, 1.0)
         x, y, w, h = (int(round(crop[key])) for key in ("x", "y", "w", "h"))
         region = image.crop((x, y, x + w, y + h))
         # 원본 해상도에서 한 번에 고품질 축소/확대 (가장 크게 확대할 때 필요한 크기)
@@ -68,13 +70,13 @@ class Camera:
         resized = region.resize(size, Image.LANCZOS)
         self.source = cv2.cvtColor(np.asarray(resized), cv2.COLOR_RGB2BGR)
 
-    def view(self, zoom, pan=0.0):
-        """zoom: 1 이면 크롭 전체. pan: -1(왼쪽 끝) ~ 1(오른쪽 끝)."""
+    def view(self, zoom, pan=0.0, tilt=0.0):
+        """zoom: 1 이면 크롭 전체. pan: -1(왼쪽 끝) ~ 1(오른쪽 끝). tilt: -1(위) ~ 1(아래)."""
         sh, sw = self.source.shape[:2]
         step_x = sw / self.width / zoom
         step_y = sh / self.height / zoom
         left = (sw - step_x * self.width) * (0.5 + pan * 0.5)
-        top = (sh - step_y * self.height) * 0.5
+        top = (sh - step_y * self.height) * (0.5 + tilt * 0.5)
         # 픽셀 중심 기준 매핑 (dst → src)
         matrix = np.float32([[step_x, 0, left + step_x * 0.5 - 0.5], [0, step_y, top + step_y * 0.5 - 0.5]])
         return cv2.warpAffine(self.source, matrix, (self.width, self.height),
@@ -85,6 +87,8 @@ class Camera:
             return self.view(1 + BREATH * (1 - math.cos(TAU * p)) / 2)
         if self.motion == "pan":
             return self.view(PAN_ZOOM, math.sin(TAU * p))
+        if self.motion == "float":  # 작은 타원을 그리며 떠다님 (상하가 더 크게)
+            return self.view(FLOAT_ZOOM, 0.45 * math.sin(TAU * p), 0.8 * math.cos(TAU * p))
         if self.motion in ("zoomin", "zoomout"):
             frame = self.view(self._zoom(p))
             if p > 1 - FADE:  # 끝부분을 시작 직전 화면과 디졸브해 루프를 연결
@@ -182,6 +186,47 @@ def petal_sprite(length):
     return small.astype(np.float32) / 255.0
 
 
+def bokeh_sprite(radius):
+    """가장자리가 살짝 밝고 부드러운 원형 빛망울."""
+    size = int(math.ceil(radius * 2.4)) | 1
+    axis = np.arange(size, dtype=np.float32) - size // 2
+    dist = np.sqrt(axis[None, :] ** 2 + axis[:, None] ** 2) / radius
+    disc = np.clip((1.12 - dist) / 0.24, 0, 1)
+    rim = np.exp(-((dist - 0.86) / 0.14) ** 2)
+    sprite = np.clip(disc * (0.7 + 0.3 * rim), 0, 1).astype(np.float32)
+    return cv2.GaussianBlur(sprite, (0, 0), max(0.8, radius * 0.09))
+
+
+def water_drop(canvas, source, cx, cy, rx, ry, light=1.0):
+    """(cx, cy)에 물방울 하나를 그림. source 는 물방울이 굴절시켜 보여줄 배경."""
+    x0, x1 = max(int(cx - rx * 1.5) - 1, 0), min(int(cx + rx * 1.5) + 2, canvas.shape[1])
+    y0, y1 = max(int(cy - ry * 1.6) - 1, 0), min(int(cy + ry * 1.8) + 2, canvas.shape[0])
+    if x1 <= x0 or y1 <= y0:
+        return
+    u = (np.arange(x0, x1, dtype=np.float32)[None, :] - cx) / rx
+    v = (np.arange(y0, y1, dtype=np.float32)[:, None] - cy) / ry
+    dist = np.sqrt(u ** 2 + v ** 2)
+    edge = 1.2 / max(rx, 1.0)  # 경계 안티앨리어싱 폭
+    mask = np.clip((1 - dist) / edge + 0.5, 0, 1)
+    target = canvas[y0:y1, x0:x1]
+
+    # 아래쪽에 드리우는 옅은 그림자 (물방울 바깥에만)
+    shadow = np.clip(1.35 - np.sqrt(u ** 2 + (v - 0.28) ** 2), 0, 0.35) / 0.35
+    target *= 1 - 0.3 * (shadow * (1 - mask))[..., None]
+
+    # 볼록 렌즈처럼 배경이 뒤집혀 비침
+    pull = 1.2 + 0.6 * np.minimum(dist, 1) ** 2
+    map_x = (cx - u * rx * pull).astype(np.float32)
+    map_y = (cy - v * ry * pull).astype(np.float32)
+    lens = cv2.remap(source, map_x, map_y, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REFLECT)
+    lens *= (1.06 - 0.42 * np.clip(dist, 0, 1) ** 4)[..., None]  # 테두리는 어둡게
+    caustic = np.exp(-(u / 0.6) ** 2 - ((v - 0.56) / 0.24) ** 2)  # 아래쪽에 모인 빛
+    lens += (255.0 - lens) * (0.38 * light * caustic)[..., None]
+    spot = np.exp(-((u + 0.36) ** 2 + (v + 0.42) ** 2) / 0.035)  # 왼쪽 위 하이라이트
+    lens += (255.0 - lens) * np.clip(0.95 * light * spot, 0, 1)[..., None]
+    target += (lens - target) * mask[..., None]
+
+
 class Effects:
     def __init__(self, names, intensity, width, height, duration):
         self.width, self.height = width, height
@@ -189,11 +234,15 @@ class Effects:
         self.strength = INTENSITY[intensity]
         self.scale = width / 400.0
         self.layers = []
-        builders = {"sweep": self._sweep, "snow": self._snow, "petals": self._petals,
-                    "embers": self._embers, "sparkle": self._sparkle}
-        for index, (name, build) in enumerate(builders.items()):
+        # 나열 순서가 합성 순서: 화면 보정 → 안개/빛 → 입자 → 비 → 번개 → 렌즈에 맺힌 물방울. 숫자는 난수 시드
+        builders = [("glow", self._glow, 1005), ("mist", self._mist, 1006), ("sweep", self._sweep, 1000),
+                    ("aura", self._aura, 1007), ("snow", self._snow, 1001), ("petals", self._petals, 1002),
+                    ("embers", self._embers, 1003), ("sparkle", self._sparkle, 1004), ("rain", self._rain, 1008),
+                    ("bokeh", self._bokeh, 1010), ("lightning", self._lightning, 1009),
+                    ("droplets", self._droplets, 1011)]
+        for name, build, seed in builders:
             if name in names:
-                self.layers.append(build(np.random.default_rng(1000 + index)))
+                self.layers.append(build(np.random.default_rng(seed)))
 
     def apply(self, frame, p):
         if not self.layers:
@@ -300,6 +349,221 @@ class Effects:
             center = -0.4 + 1.8 * p
             band = np.exp(-((diagonal - center) / 0.085) ** 2) + 0.45 * np.exp(-((diagonal - center + 0.16) / 0.025) ** 2)
             canvas += (255.0 - canvas) * (color / 255.0) * (np.clip(band, 0, 1) * power)[..., None]
+        return draw
+
+    def _rain(self, rng):
+        slant = 0.22  # 세로 1 만큼 떨어질 때 가로로 밀리는 비율
+        margin = 0.12  # 화면 밖에서 나타나고 사라지도록 하는 여유 (빗줄기 길이보다 큼)
+        layers = []
+        # (개수, 길이(높이 비율), 굵기, 불투명도, 한 번 떨어지는 시간)
+        for count, length, thick, opacity, seconds in ((130, 0.030, 1.0, 0.28, 1.1), (75, 0.055, 1.2, 0.42, 0.8),
+                                                       (30, 0.085, 2.0, 0.55, 0.6)):
+            drops = [(rng.random(), rng.random(), 0.75 + 0.5 * rng.random()) for _ in range(self._count(count))]
+            layers.append((drops, length, max(1, round(thick * self.scale)), opacity, self._cycles(seconds)))
+        color = np.float32([255, 232, 210])
+
+        def draw(canvas, p):
+            drift = slant * (1 + 2 * margin) * self.height
+            for drops, length, thick, opacity, n in layers:
+                mask = np.zeros((self.height, self.width), np.uint8)
+                for x0, y0, size in drops:
+                    progress = (y0 + n * p) % 1.0
+                    y = (progress * (1 + 2 * margin) - margin) * self.height
+                    x = x0 * (self.width + drift) - drift + progress * drift
+                    tail = length * size * self.height
+                    # shift=4: 1/16 px 단위 좌표
+                    cv2.line(mask, (round((x - slant * tail) * 16), round((y - tail) * 16)),
+                             (round(x * 16), round(y * 16)), 255, thick, cv2.LINE_AA, 4)
+                alpha = mask.astype(np.float32)[..., None] * (opacity / 255.0)
+                canvas += (color - canvas) * alpha
+        return draw
+
+    def _lightning(self, rng):
+        w, h = self.width, self.height
+
+        def path(start, end, roughness):
+            points = [np.float64(start), np.float64(end)]
+            for _ in range(6):  # 중점 변위로 꺾인 선 생성
+                refined = [points[0]]
+                for a, b in zip(points, points[1:]):
+                    normal = np.float64([a[1] - b[1], b[0] - a[0]])
+                    refined += [(a + b) / 2 + normal * rng.uniform(-roughness, roughness), b]
+                points = refined
+            return np.int32(points)
+
+        def bolt(x_start):
+            core = np.zeros((h, w), np.uint8)
+            main = path((x_start * w, -0.02 * h), ((x_start + rng.uniform(-0.25, 0.25)) * w, rng.uniform(0.55, 0.75) * h), 0.22)
+            cv2.polylines(core, [main], False, 255, max(1, round(2.2 * self.scale)), cv2.LINE_AA)
+            for _ in range(4):  # 가지
+                origin = main[int(rng.integers(len(main) // 6, len(main) * 3 // 4))]
+                tip = origin + np.float64([rng.choice([-1, 1]) * rng.uniform(0.1, 0.3) * w, rng.uniform(0.06, 0.18) * h])
+                cv2.polylines(core, [path(origin, tip, 0.25)], False, 190, max(1, round(self.scale)), cv2.LINE_AA)
+            halo = cv2.GaussianBlur(core, (0, 0), 6 * self.scale).astype(np.float32) / 255.0
+            return core.astype(np.float32)[..., None] / 255.0, np.clip(halo * 3.0, 0, 1)[..., None]
+
+        bolts = [bolt(rng.uniform(0.18, 0.4)), bolt(rng.uniform(0.6, 0.82))]
+        power = min(1.0, 0.55 + 0.45 * self.strength)
+        flash = min(0.6, 0.28 * self.strength)
+        halo_color = np.float32([255, 150, 170]) / 255.0  # BGR 푸른 보라
+        flash_color = np.float32([255, 225, 215]) / 255.0
+
+        def pulse(seconds, decay):
+            return math.exp(-seconds / decay) if 0 <= seconds < decay * 4 else 0.0
+
+        def draw(canvas, p):
+            t = (p - 0.45) * self.duration  # 루프 중간에만 번쩍이고 처음/끝은 평온
+            envelopes = (pulse(t, 0.11), 0.8 * pulse(t - 0.3, 0.13))
+            level = max(envelopes)
+            if level <= 0:
+                return
+            canvas += (255.0 - canvas) * flash_color * (flash * level)
+            for (core, halo), envelope in zip(bolts, envelopes):
+                if envelope > 0.05:
+                    strength = min(1.0, envelope * 1.6) * power
+                    canvas += (255.0 - canvas) * halo_color * halo * strength
+                    canvas += (255.0 - canvas) * core * strength
+        return draw
+
+    def _mist(self, rng):
+        w, h = self.width, self.height
+        top = int(h * 0.4)
+        rows = h - top
+
+        def tile(width, cells_x, cells_y):
+            """좌우가 이어지는 부드러운 구름 무늬 (0~1)."""
+            total = np.zeros((rows, width), np.float32)
+            for octave, weight in ((1, 0.65), (2, 0.35)):
+                grid = rng.random((cells_y * octave, cells_x * octave)).astype(np.float32)
+                pad = 2
+                wrapped = np.pad(grid, ((0, 0), (pad, pad)), mode="wrap")
+                cell = width / (cells_x * octave)
+                big = cv2.resize(wrapped, (round(cell * wrapped.shape[1]), rows), interpolation=cv2.INTER_CUBIC)
+                offset = round(cell * pad)
+                total += weight * big[:, offset:offset + width]
+            return np.clip((total - 0.3) / 0.45, 0, 1)
+
+        layers = [(tile(max(8, int(w * 1.1)), 3, 5), 1, 0.0), (tile(max(8, int(w * 0.7)), 2, 7), -1, 0.37)]
+        y = np.linspace(0, 1, rows, dtype=np.float32)[:, None]
+        rise = np.clip(y / 0.75, 0, 1)
+        rise = rise * rise * (3 - 2 * rise)  # 위쪽은 서서히 사라짐
+        edge = 1 + 0.25 * np.abs(np.linspace(-1, 1, w, dtype=np.float32))[None, :]  # 가장자리를 조금 더 짙게
+        opacity = min(0.75, 0.42 * self.strength)
+        color = np.float32([245, 232, 228])
+
+        def draw(canvas, p):
+            density = np.zeros((rows, w), np.float32)
+            for texture, direction, phase in layers:
+                width = texture.shape[1]
+                position = np.arange(w) + ((direction * p + phase) % 1.0) * width
+                left = np.floor(position).astype(int)
+                frac = (position - left).astype(np.float32)
+                scrolled = texture[:, left % width] * (1 - frac) + texture[:, (left + 1) % width] * frac
+                bob = 0.02 * h * math.sin(TAU * (p + phase))
+                density += cv2.warpAffine(scrolled, np.float32([[1, 0, 0], [0, 1, bob]]), (w, rows),
+                                          flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+            alpha = np.clip(density * 0.6 * rise * edge * opacity, 0, 0.85)[..., None]
+            canvas[top:] += (color - canvas[top:]) * alpha
+        return draw
+
+    def _aura(self, rng):
+        orbs = []
+        for _ in range(self._count(60)):
+            radius = (1.8 + 3.2 * rng.random() ** 2) * self.scale
+            gold = rng.random() < 0.4
+            orbs.append(dict(
+                x=rng.random(), y=rng.random(), core=dot_sprite(radius), glow=dot_sprite(radius * 4.5, core=0.0),
+                n=self._cycles(4.0), sway=0.02 + 0.05 * rng.random(), phase=rng.random(), turns=int(rng.integers(1, 3)),
+                core_color=(170, 230, 255) if gold else (255, 210, 245),
+                glow_color=(40, 185, 255) if gold else (255, 60, 185)))
+
+        def draw(canvas, p):
+            for f in orbs:
+                progress = (f["y"] + f["n"] * p) % 1.0
+                y = 1.06 - progress * 0.95
+                x = f["x"] + f["sway"] * math.sin(TAU * (f["turns"] * progress + p + f["phase"]))
+                life = min(1.0, progress * 5) * (1 - progress) ** 0.8  # 생성·소멸 시점은 투명
+                opacity = life * (0.8 + 0.2 * math.sin(TAU * (3 * p + f["phase"])))
+                px, py = x * self.width, y * self.height
+                blit(canvas, f["glow"], f["glow_color"], px, py, opacity * 0.65, additive=True)
+                blit(canvas, f["core"], f["core_color"], px, py, opacity, additive=True)
+        return draw
+
+    def _bokeh(self, rng):
+        colors = [(110, 200, 255), (205, 185, 255), (255, 222, 165)]  # BGR 따뜻한 금빛 / 연분홍 / 하늘빛
+        lights = []
+        for i in range(self._count(22)):
+            big = rng.random() ** 2
+            lights.append(dict(
+                x=rng.random(), y=rng.random(), sprite=bokeh_sprite((8 + 34 * big) * self.scale),
+                color=colors[i % len(colors)], ax=0.02 + 0.05 * rng.random(), ay=0.015 + 0.04 * rng.random(),
+                phase=rng.random(), pulse=self._cycles(3.0), offset=rng.random(), opacity=0.5 - 0.22 * big))
+
+        def draw(canvas, p):
+            for f in lights:
+                angle = TAU * (p + f["phase"])
+                x = f["x"] + f["ax"] * math.sin(angle)
+                y = f["y"] + f["ay"] * math.cos(angle)
+                breath = 0.65 + 0.35 * math.sin(TAU * (f["pulse"] * p + f["offset"]))
+                blit(canvas, f["sprite"], f["color"], x * self.width, y * self.height,
+                     f["opacity"] * breath, additive=True)
+        return draw
+
+    def _droplets(self, rng):
+        w, h = self.width, self.height
+        still = []
+        for count, low, high in ((34, 2.5, 6.0), (9, 8.0, 15.0)):
+            for _ in range(self._count(count)):
+                radius = rng.uniform(low, high) * self.scale
+                still.append((rng.random() * w, rng.random() * h, radius, radius * rng.uniform(0.95, 1.2),
+                              rng.random()))
+        # 흘러내리는 큰 물방울: 화면을 좌우로 나눠 겹치지 않게 배치
+        total = self._count(3)
+        sliding = [dict(x=(i + rng.uniform(0.25, 0.75)) / total, phase=(i * 0.37 + rng.random() * 0.2) % 1.0,
+                        radius=rng.uniform(12, 17) * self.scale, sway=rng.random()) for i in range(total)]
+        margin = 0.22  # 꼬리(0.16)까지 화면 밖으로 나간 뒤 처음 위치로 돌아감
+        n = self._cycles(5.0)
+
+        def position(f, progress):
+            # 머뭇거렸다가 미끄러지는 움직임 (단조 증가, 0→0, 1→1)
+            eased = progress - 0.8 * math.sin(2 * TAU * progress) / (2 * TAU)
+            y = (eased * (1 + 2 * margin) - margin) * h
+            x = f["x"] * w + 2.5 * self.scale * math.sin(TAU * (3 * eased + f["sway"]))
+            return x, y
+
+        def draw(canvas, p):
+            source = canvas.copy()
+            for x, y, rx, ry, phase in still:
+                water_drop(canvas, source, x, y, rx, ry, 0.9 + 0.1 * math.sin(TAU * (p + phase)))
+            for f in sliding:
+                progress = (f["phase"] + n * p) % 1.0
+                x, y = position(f, progress)
+                # 지나온 자리에 남는 작은 물기 (위로 갈수록 작아짐)
+                for step in range(7, 0, -1):
+                    tx = x + 1.5 * self.scale * math.sin(step * 2.1 + TAU * f["sway"])
+                    ty = y - step * 0.022 * h
+                    size = f["radius"] * (0.34 - 0.032 * step)
+                    water_drop(canvas, source, tx, ty, size, size * 1.35, 0.7)
+                water_drop(canvas, source, x, y, f["radius"], f["radius"] * 1.3)
+        return draw
+
+    def _glow(self, rng):
+        w, h = self.width, self.height
+        small = (max(2, w // 4), max(2, h // 4))
+        yy = np.linspace(-1, 1, h, dtype=np.float32)[:, None]
+        xx = np.linspace(-1, 1, w, dtype=np.float32)[None, :]
+        vignette = np.clip((xx ** 2 + yy ** 2 - 0.35) / 1.65, 0, 1)[..., None]
+
+        def draw(canvas, p):
+            wave = math.sin(TAU * p)
+            tiny = cv2.resize(canvas, small, interpolation=cv2.INTER_AREA)
+            bright = tiny * np.clip((tiny.max(axis=2) - 110.0) / 145.0, 0, 1)[..., None]
+            bloom = cv2.resize(cv2.GaussianBlur(bright, (0, 0), 3 * self.scale), (w, h), interpolation=cv2.INTER_LINEAR)
+            amount = min(1.0, (0.38 + 0.22 * wave) * self.strength)
+            canvas += (255.0 - canvas) * (bloom / 255.0) * amount
+            gain = 0.045 * self.strength * wave
+            canvas += ((255.0 - canvas) if gain > 0 else canvas) * gain
+            canvas *= 1 - vignette * min(0.6, (0.22 - 0.1 * wave) * self.strength)
         return draw
 
 
