@@ -218,79 +218,6 @@ $('genrePresets').addEventListener('click', (e) => {
     return t * t * (3 - 2 * t);
   }
 
-  function wrapText(text, maxWidth) {
-    const lines = [];
-    let line = '';
-    for (const word of text.split(/\s+/)) {
-      const candidate = line ? `${line} ${word}` : word;
-      if (ctx.measureText(candidate).width <= maxWidth) {
-        line = candidate;
-        continue;
-      }
-      if (line) lines.push(line);
-      line = '';
-      for (const char of word) {
-        if (line && ctx.measureText(line + char).width > maxWidth) {
-          lines.push(line);
-          line = '';
-        }
-        line += char;
-      }
-    }
-    if (line) lines.push(line);
-    return lines;
-  }
-
-  // 로고 + 제목 (overlay.py 와 같은 배치)
-  function drawTitle() {
-    const options = overlayValues();
-    const groups = { top: [], middle: [], bottom: [] };
-    const image = $('logoThumb');
-    if (logo && image.complete && image.naturalWidth) {
-      const scale = Math.min((W * options.logoWidth) / 100 / image.naturalWidth, (H * 0.45) / image.naturalHeight);
-      const w = image.naturalWidth * scale;
-      const h = image.naturalHeight * scale;
-      groups[options.logoPosition].push({ height: h, draw: (y) => ctx.drawImage(image, (W - w) / 2, y, w, h) });
-    }
-    if (options.text) {
-      const size = (options.fontSize * W) / 400;
-      const stroke = Math.max(2, size * 0.09);
-      ctx.font = `700 ${size}px "Malgun Gothic", sans-serif`;
-      const lines = wrapText(options.text, W * 0.92 - stroke * 2);
-      const lineHeight = size * 1.28;
-      const pad = stroke + size * 0.25;
-      groups[options.textPosition].push({
-        height: lineHeight * lines.length + pad * 2,
-        draw: (y) => {
-          ctx.textAlign = 'center';
-          ctx.textBaseline = 'middle';
-          ctx.lineJoin = 'round';
-          ctx.lineWidth = stroke * 2;
-          ctx.strokeStyle = options.strokeColor;
-          ctx.fillStyle = options.textColor;
-          lines.forEach((line, i) => {
-            const ly = y + pad + lineHeight * (i + 0.5);
-            ctx.shadowColor = 'rgba(0,0,0,0.75)';
-            ctx.shadowBlur = size * 0.2;
-            ctx.shadowOffsetY = size * 0.09;
-            ctx.strokeText(line, W / 2, ly);
-            ctx.shadowColor = 'transparent';
-            ctx.fillText(line, W / 2, ly);
-          });
-        },
-      });
-    }
-    ctx.globalAlpha = 1;
-    for (const [position, blocks] of Object.entries(groups)) {
-      const total = blocks.reduce((sum, b) => sum + b.height, 0);
-      let y = { top: H * 0.05, middle: (H - total) / 2, bottom: H * 0.95 - total }[position];
-      for (const block of blocks) {
-        block.draw(Math.max(0, y));
-        y += block.height;
-      }
-    }
-  }
-
   let rafId = null;
 
   function frame(now) {
@@ -302,8 +229,7 @@ $('genrePresets').addEventListener('click', (e) => {
     const seconds = duration() || 4;
     const t = (now / 1000) % seconds;
     const p = t / seconds;
-    const color = colorValues();
-    base.style.filter = `brightness(${1 + color.brightness * 1.5}) contrast(${color.contrast}) saturate(${color.saturation})`;
+    base.style.filter = cssColorFilter();
 
     drawCamera(sourceImage, imgCrop, p, 1);
     if (endImage) {
@@ -327,9 +253,6 @@ $('genrePresets').addEventListener('click', (e) => {
       EFFECT_DRAW[name](t, p, strength);
       ctx.restore();
     }
-    ctx.save();
-    drawTitle();
-    ctx.restore();
   }
 
   $('liveBtn').addEventListener('click', () => {

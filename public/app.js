@@ -80,8 +80,9 @@ function uploadFile(file) {
 function loadVideo(data) {
   meta = data;
   video.src = data.previewUrl;
+  $('dropzone').classList.add('compact');
   $('editor').hidden = false;
-  $('result').hidden = true;
+  closeViewer();
   $('convertStatus').textContent = '';
   $('videoInfo').textContent =
     `원본 ${meta.width}×${meta.height} · ${meta.duration.toFixed(2)}초 · ${meta.fps}FPS · ${formatBytes(meta.size)}`;
@@ -93,7 +94,6 @@ function loadVideo(data) {
 
   crop = largestCrop(0);
   wms = [];
-  $('editor').hidden = false;
   fitStage();
   applyPreset();
   setBusy(false);
@@ -104,10 +104,15 @@ video.addEventListener('error', () => {
 });
 
 // ---------- 화면 크기 맞춤 ----------
+// 넓은 화면에서는 고정(sticky)된 미리보기 열이 한 화면에 들어오도록 reserve(버튼·안내 높이)를 뺌
+const stageMaxHeight = (reserve) => (window.matchMedia('(max-width: 860px)').matches
+  ? Math.max(300, window.innerHeight * 0.65)
+  : Math.max(260, window.innerHeight - reserve));
+
 function fitStage() {
-  if (!meta) return;
+  if (!meta || $('videoTab').hidden) return;
   const maxW = $('stageWrap').clientWidth;
-  const maxH = Math.max(300, window.innerHeight * 0.65);
+  const maxH = stageMaxHeight(380);
   const scale = Math.min(maxW / meta.width, maxH / meta.height);
   stage.style.width = `${meta.width * scale}px`;
   stage.style.height = `${meta.height * scale}px`;
@@ -420,7 +425,7 @@ function describeSize(v, value, box, media) {
   return size.w;
 }
 
-const HIGH_FPS_NOTE = '높은 FPS는 부드럽지만 GIF 용량이 크게 늘어나므로, 5MB 이하 자동 맞춤 시 FPS가 자동으로 낮아질 수 있습니다.';
+const HIGH_FPS_NOTE = '높은 FPS는 부드럽지만 GIF 용량이 크게 늘어납니다. 5MB 이하 자동 맞춤은 색상을 먼저 낮추고, 그래도 크면 FPS를 단계적으로 낮춥니다.';
 
 function updateCompat() {
   const sizeNote = newVerdict();
@@ -475,7 +480,7 @@ fetch('/api/health')
 // ---------- 모바일 / 원격 접속 ----------
 // 다른 기기에서 접속 중이면 PC 의 폴더를 여는 버튼은 숨김 (다운로드 버튼 사용)
 if (!['localhost', '127.0.0.1'].includes(location.hostname)) {
-  for (const id of ['openFolderBtn', 'motionFolderBtn']) $(id).hidden = true;
+  for (const id of ['openFolderBtn']) $(id).hidden = true;
 }
 
 // http://IP 주소에서는 navigator.clipboard 를 쓸 수 없어 예전 방식으로도 시도
@@ -712,13 +717,7 @@ function compressionText(data) {
 
 function showResult(data, beforeDataUrl) {
   const s = data.settings;
-  $('resultImg').src = data.url;
-  $('resultThumb').src = data.url;
-  setCompare(data.watermarkCount ? beforeDataUrl : null);
-  setWorkTitle($('result'));
-  $('downloadLink').href = data.downloadUrl;
-
-  fillMeta($('resultMeta'), [
+  const rows = [
     ['용량', formatBytes(data.bytes)],
     ['해상도', `${data.width}×${data.height}`],
     ['구간', `${data.startTime.toFixed(2)} ~ ${data.endTime.toFixed(2)}초`],
@@ -730,13 +729,13 @@ function showResult(data, beforeDataUrl) {
       : '적용 안 함'],
     ['꾸미기', decorationText(data)],
     ['파일명', data.filename],
-  ]);
-
-  $('resultWarn').hidden = data.targetMet;
-  $('resultWarn').textContent =
-    `⚠ 목표 ${data.targetMB}MB 이하로 줄이지 못했습니다. 구간을 짧게 하거나 해상도를 낮춰 보세요.`;
-  $('result').hidden = false;
-  $('result').scrollIntoView({ behavior: 'smooth' });
+  ];
+  openViewer({
+    ...data,
+    rows,
+    before: data.watermarkCount ? beforeDataUrl : null,
+    warn: data.targetMet ? '' : `⚠ 목표 ${data.targetMB}MB 이하로 줄이지 못했습니다. 구간을 짧게 하거나 해상도를 낮춰 보세요.`,
+  });
   loadHistory();
 }
 

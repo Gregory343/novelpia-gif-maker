@@ -76,9 +76,10 @@ async function uploadImage(file) {
   imgMeta = data;
   imgCrop = largestCrop(0, imgMeta);
   sourceImage.src = data.previewUrl;
+  $('imageInputs').classList.add('compact');
   $('imageInfo').textContent = `원본 ${data.width}×${data.height} · ${formatBytes(data.size)}`;
   $('imageEditor').hidden = false;
-  $('motionResult').hidden = true;
+  closeViewer();
   $('motionMessage').textContent = '';
   $('motionBtn').disabled = false;
   fitImageStage();
@@ -92,7 +93,7 @@ function setEndImage(data) {
   thumb.hidden = !data;
   $('endImageRemove').hidden = !data;
   $('transition').disabled = !data;
-  $('motionResult').hidden = true;
+  closeViewer();
   $('motionMessage').textContent = '';
   updateMotionCompat();
 }
@@ -116,7 +117,7 @@ function renderImageCrop() {
 function fitImageStage() {
   if (!imgMeta || $('imageTab').hidden) return;
   const maxW = $('imageStageWrap').clientWidth;
-  const maxH = Math.max(300, window.innerHeight * 0.65);
+  const maxH = stageMaxHeight(340);
   const scale = Math.min(maxW / imgMeta.width, maxH / imgMeta.height);
   imageStage.style.width = `${imgMeta.width * scale}px`;
   imageStage.style.height = `${imgMeta.height * scale}px`;
@@ -137,23 +138,25 @@ const duration = () => Number($('durationNum').value);
 
 function updateMotionCompat() {
   const gif = $('motionFormat').value === 'gif';
+  const targetMB = Number($('motionTargetMB').value);
+  $('motionTargetMB').disabled = !gif;
   const v = newVerdict();
   const width = describeSize(v, $('motionSize').value, imgCrop, imgMeta);
   checkHardware(v, width);
-  if (gif) checkGif(v, width, 5, duration());
+  if (gif) checkGif(v, width, targetMB, duration());
   // 모션 생성은 GPU 를 쓰지 않음
   if (width >= 1080 && selectedEffects().length >= 3) v.add('warn', '1080p 에서 효과를 3개 이상 겹치면 렌더링이 오래 걸립니다.');
   if (gif && Number($('motionFps').value) >= 30) v.add('warn', HIGH_FPS_NOTE);
   if (v.level === 'ok') v.lines.unshift('이 PC 에서 무리 없이 만들 수 있는 설정입니다.');
-  if (gif && endImage) {
-    v.lines.push('참고: 두 이미지 전환은 GIF 용량이 커지므로, 5MB 를 넘으면 FPS·색상이 자동으로 낮아집니다.');
+  if (gif && targetMB && endImage) {
+    v.lines.push('참고: 두 이미지 전환은 GIF 용량이 커지므로, 목표 용량을 넘으면 색상 → FPS 순으로 낮아집니다.');
   }
-  if (gif && $('motionType').value !== 'none') {
-    v.lines.push('참고: 카메라 모션은 모든 픽셀이 바뀌어 GIF 용량이 커지므로, 5MB 를 넘으면 FPS·색상이 자동으로 낮아집니다.');
+  if (gif && targetMB && $('motionType').value !== 'none') {
+    v.lines.push('참고: 카메라 모션은 모든 픽셀이 바뀌어 GIF 용량이 커지므로, 목표 용량을 넘으면 색상 → FPS 순으로 낮아집니다.');
   }
   showVerdict($('motionCompat'), v);
 }
-for (const id of ['motionSize', 'motionFps', 'motionFormat', 'motionType', 'effects']) $(id).addEventListener('change', updateMotionCompat);
+for (const id of ['motionSize', 'motionFps', 'motionFormat', 'motionTargetMB', 'motionType', 'effects']) $(id).addEventListener('change', updateMotionCompat);
 
 $('durationRange').addEventListener('input', (e) => {
   $('durationNum').value = e.target.value;
@@ -197,7 +200,7 @@ $('motionBtn').addEventListener('click', async () => {
         fps: Number($('motionFps').value),
         colors: 256,
         dither: 'sierra2_4a',
-        targetMB: 5,
+        targetMB: Number($('motionTargetMB').value),
         ...styleOptions(),
       }),
     });
@@ -215,53 +218,27 @@ $('motionBtn').addEventListener('click', async () => {
 
 function showMotionResult(data) {
   const isVideo = data.format === 'mp4';
-  const image = $('motionResultImg');
-  const clip = $('motionResultVideo');
-  image.hidden = isVideo;
-  clip.hidden = !isVideo;
-  if (isVideo) {
-    image.removeAttribute('src');
-    clip.src = data.url;
-  } else {
-    clip.removeAttribute('src');
-    clip.load();
-    image.src = data.url;
-  }
-  const thumbImage = $('motionThumbImg');
-  const thumbClip = $('motionThumbVideo');
-  thumbImage.hidden = isVideo;
-  thumbClip.hidden = !isVideo;
-  if (isVideo) {
-    thumbImage.removeAttribute('src');
-    thumbClip.src = data.url;
-  } else {
-    thumbClip.removeAttribute('src');
-    thumbClip.load();
-    thumbImage.src = data.url;
-  }
-  setWorkTitle($('motionResult'));
-  $('motionDownload').href = data.downloadUrl;
-  fillMeta($('motionResultMeta'), [
+  const rows = [
     ['용량', formatBytes(data.bytes)],
     ['해상도', `${data.width}×${data.height}`],
     ['길이', `${data.duration}초 (무한 반복용)`],
     ['모션', MOTION_LABELS[data.motion]],
     ...(data.transition ? [['전환', `시작 ↔ 끝 · ${TRANSITION_LABELS[data.transition]}`]] : []),
     ['효과', data.effects.map((e) => EFFECT_LABELS[e]).join(', ') || '없음'],
-    ['설정', isVideo ? `MP4 · ${data.fps}FPS` : `${data.settings.fps}FPS · ${data.settings.colors}색`],
+    ['설정', isVideo ? `MP4 · ${data.fps}FPS` : `${data.settings.fps}FPS · ${data.settings.colors}색 · 디더링 ${data.settings.dither}`],
     ...(isVideo ? [] : [['자동 압축', compressionText(data)]]),
     ['꾸미기', decorationText(data)],
     ['파일명', data.filename],
-  ]);
-  const over = data.targetMet === false;
-  $('motionResultWarn').hidden = !over;
-  $('motionResultWarn').textContent = over
-    ? `⚠ 목표 ${data.targetMB}MB 이하로 줄이지 못했습니다. 길이·해상도를 낮추거나 카메라 모션을 끄세요.`
-    : '';
-  $('motionResult').hidden = false;
-  $('motionResult').scrollIntoView({ behavior: 'smooth' });
+  ];
+  openViewer({
+    ...data,
+    isVideo,
+    rows,
+    warn: data.targetMet === false
+      ? `⚠ 목표 ${data.targetMB}MB 이하로 줄이지 못했습니다. 길이·해상도를 낮추거나 카메라 모션을 끄세요.`
+      : '',
+  });
   loadHistory();
 }
-$('motionFolderBtn').addEventListener('click', () => openOutputFolder($('motionMessage')));
 
 updateMotionCompat();

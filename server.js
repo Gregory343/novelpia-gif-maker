@@ -89,7 +89,9 @@ const SIZE_LIST = ['400x600', '480x720', '720x1080', '1080x1620', 'original'];
 // 'original'(크롭 크기 그대로)의 안전 상한: 2160×3240 (메모리 폭주 방지)
 const MAX_ORIGINAL_W = 2160;
 const TARGET_LIST = [0, 5, 10]; // MB (0 = 제한 없음)
-const MAX_RETRY = 3;
+const MAX_RETRY = 5;
+// 용량을 줄일 때 FPS 를 내려가는 단계
+const FPS_STEPS = [50, 30, 24, 20, 15, 12, 10, 8];
 const WM_MODES = ['lama', 'telea', 'delogo', 'none'];
 const MAX_WATERMARKS = 10;
 const MOTIONS = ['none', 'zoomin', 'zoomout', 'breath', 'pan', 'float'];
@@ -132,11 +134,11 @@ cleanOldFiles(TEMP_DIR);
 // ---------- FFmpeg 도우미 ----------
 const JOB_TIMEOUT_MS = 10 * 60 * 1000; // 작업당 최대 10분
 
-function ffprobe(file) {
+function ffprobe(file, extraArgs = []) {
   return new Promise((resolve, reject) => {
     execFile(
       'ffprobe',
-      ['-v', 'error', '-protocol_whitelist', 'file,pipe', '-print_format', 'json', '-show_format', '-show_streams', file],
+      ['-v', 'error', '-protocol_whitelist', 'file,pipe', ...extraArgs, '-print_format', 'json', '-show_format', '-show_streams', file],
       { maxBuffer: 10 * 1024 * 1024, windowsHide: true, timeout: 60000 },
       (err, stdout) => {
         if (err) return reject(new Error('ffprobe 로 영상 정보를 읽지 못했습니다.'));
@@ -459,72 +461,83 @@ async function makeGif(job) {
   }
 }
 
-// 목표 용량 초과 시 다음에 시도할 FPS/색상 수를 고름 (용량은 대략 FPS 와 색상 수에 비례)
-function nextSettings(current, size, targetBytes, retry) {
+// 화질·움직임을 덜 해치는 순서의 압축 단계 (0 = 요청한 설정)
+// 1) FPS 를 유지한 채 디더링(bayer)·색상 수를 낮추고  2) 그래도 크면 FPS 를 한 단계씩 낮춤
+function compressionLadder(initial) {
+  const dither = initial.dither === 'none' ? 'none' : 'bayer';
+  const ladder = [initial];
+  for (const colors of [256, 128, 64]) {
+    if (colors > initial.colors || (colors === initial.colors && dither === initial.dither)) continue;
+    ladder.push({ fps: initial.fps, colors, dither });
+  }
+  const { colors } = ladder[ladder.length - 1];
+  for (const fps of FPS_STEPS) {
+    if (fps < initial.fps) ladder.push({ fps, colors, dither });
+  }
+  return ladder;
+}
+
+// 설정별 상대 용량 추정치 (FPS·색상 수에 대략 비례, bayer 는 조금 더 작음)
+function sizeWeight({ fps, colors, dither }) {
   const colorWeight = { 64: 0.7, 128: 0.85, 256: 1 };
-  const weight = (s) => Math.pow(s.fps, 0.9) * colorWeight[s.colors];
+  return Math.pow(fps, 0.9) * colorWeight[colors] * (dither === 'sierra2_4a' ? 1 : 0.85);
+}
 
-  // 마지막 시도는 가장 강한 압축
-  if (retry === MAX_RETRY) {
-    return { fps: 8, colors: 64, dither: current.dither === 'none' ? 'none' : 'bayer' };
+// 다음에 시도할 단계를 고름. over: 용량을 넘은 가장 강한 단계, fit: 목표를 만족한 가장 약한 단계(없으면 -1)
+function nextSettings(ladder, over, overBytes, fit, targetBytes, retry) {
+  const last = ladder.length - 1;
+  if (fit >= 0) {
+    // 맞춘 단계와 넘친 단계 사이를 다시 확인해, 필요 이상으로 낮추지 않음
+    return fit - over > 1 ? Math.floor((over + fit) / 2) : -1;
   }
-
-  const candidates = [];
-  for (const fps of [8, ...FPS_LIST]) {
-    for (const colors of COLOR_LIST) {
-      if (fps > current.fps || colors > current.colors) continue;
-      if (fps === current.fps && colors === current.colors) continue;
-      candidates.push({ fps, colors, dither: current.dither });
-    }
-  }
-  if (!candidates.length) {
-    if (current.dither === 'sierra2_4a') return { ...current, dither: 'bayer' };
-    return null; // 더 줄일 수 없음
-  }
-  candidates.sort((a, b) => weight(b) - weight(a));
-  const goal = (weight(current) * targetBytes * 0.92) / size;
-  return candidates.find((c) => weight(c) <= goal) || candidates[candidates.length - 1];
+  if (over >= last) return -1; // 더 줄일 수 없음
+  if (retry === MAX_RETRY) return last;
+  const goal = (sizeWeight(ladder[over]) * targetBytes) / overBytes;
+  let index = over + 1;
+  while (index < last && sizeWeight(ladder[index]) > goal) index += 1;
+  return index;
 }
 
 // 목표 용량을 넘으면 설정을 낮춰 다시 변환 (모든 시도를 임시 파일에 두고 최선의 결과만 최종 위치로 이동)
 async function makeGifWithinTarget(job, initial, targetBytes) {
   const finalOutput = job.output;
   const temps = [];
-  const nextTmp = () => {
-    const p = path.join(TEMP_DIR, `${crypto.randomUUID()}.gif`);
-    temps.push(p);
-    return p;
+  const ladder = compressionLadder(initial);
+  const encode = async (index) => {
+    const output = path.join(TEMP_DIR, `${crypto.randomUUID()}.gif`);
+    temps.push(output);
+    const bytes = await makeGif({ ...job, output, ...ladder[index] });
+    return { index, path: output, bytes, settings: ladder[index] };
   };
   try {
-    let settings = initial;
-    let bestPath = nextTmp();
-    let bestBytes = await makeGif({ ...job, output: bestPath, ...settings });
-    let bestSettings = settings;
+    let smallest = await encode(0);
+    let over = smallest; // 용량을 넘은 가장 강한 단계
+    let fit = !targetBytes || smallest.bytes <= targetBytes ? smallest : null;
     let retries = 0;
 
-    while (targetBytes && bestBytes > targetBytes && retries < MAX_RETRY) {
-      const next = nextSettings(settings, bestBytes, targetBytes, retries + 1);
-      if (!next) break;
-      settings = next;
+    while (targetBytes && retries < MAX_RETRY) {
+      // 목표의 85% 이상을 채웠으면 더 좋은 설정을 찾지 않음
+      if (fit && fit.bytes >= targetBytes * 0.85) break;
+      const index = fit && fit.index === 0 ? -1
+        : nextSettings(ladder, over.index, over.bytes, fit ? fit.index : -1, targetBytes, retries + 1);
+      if (index < 0) break;
       retries += 1;
-      const candPath = nextTmp();
-      let candBytes;
+      let result;
       try {
-        candBytes = await makeGif({ ...job, output: candPath, ...settings });
+        result = await encode(index);
       } catch (err) {
         // 재압축이 실패해도 앞서 성공한 최선의 결과는 살림
         console.error(`재압축 ${retries}회차 실패, 이전 결과를 사용합니다: ${err.message}`);
         break;
       }
-      if (candBytes < bestBytes) {
-        bestPath = candPath;
-        bestBytes = candBytes;
-        bestSettings = settings;
-      }
+      if (result.bytes < smallest.bytes) smallest = result;
+      if (result.bytes <= targetBytes) fit = result;
+      else over = result;
     }
 
-    moveFileSync(bestPath, finalOutput);
-    return { bytes: bestBytes, settings: bestSettings, retries };
+    const best = fit || smallest;
+    moveFileSync(best.path, finalOutput);
+    return { bytes: best.bytes, settings: best.settings, retries };
   } finally {
     removeFiles(temps);
   }
@@ -1033,6 +1046,40 @@ app.get('/api/history', (req, res) => {
   }
   items.sort((a, b) => b.mtimeMs - a.mtimeMs);
   res.json({ items: items.slice(0, HISTORY_LIMIT), outputDir: dir });
+});
+
+// 저장된 표지 1개의 상세 정보 (상단 결과 뷰어용)
+app.get('/api/output-info/:filename', async (req, res) => {
+  const { filename } = req.params;
+  if (!OUTPUT_RE.test(filename)) return res.status(404).json({ error: '파일이 없습니다.' });
+  const file = path.join(getOutputDir(), filename);
+  let stat;
+  try { stat = fs.statSync(file); } catch { return res.status(404).json({ error: '파일이 없습니다.' }); }
+  if (!stat.isFile()) return res.status(404).json({ error: '파일이 없습니다.' });
+  try {
+    const info = await ffprobe(file, ['-count_packets']);
+    const v = (info.streams || []).find((s) => s.codec_type === 'video');
+    if (!v) throw new Error('영상 정보를 읽지 못했습니다.');
+    const frames = Number(v.nb_read_packets) || Number(v.nb_frames) || 0;
+    const duration = parseFloat(v.duration) || parseFloat(info.format?.duration) || 0;
+    const fps = duration && frames ? frames / duration : parseRate(v.avg_frame_rate);
+    res.json({
+      filename,
+      url: `/api/output/${filename}`,
+      downloadUrl: `/api/download/${filename}`,
+      type: path.extname(filename).slice(1),
+      size: stat.size,
+      mtimeMs: stat.mtimeMs,
+      width: v.width,
+      height: v.height,
+      duration: Math.round(duration * 1000) / 1000,
+      fps: Math.round(fps * 100) / 100,
+      frames,
+    });
+  } catch (err) {
+    console.error(err.message);
+    res.status(500).json({ error: err.message });
+  }
 });
 
 app.delete('/api/output/:filename', (req, res) => {
