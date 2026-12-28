@@ -5,20 +5,21 @@ let endImage = null; // 업로드한 끝 이미지 정보 (선택)
 
 // ---------- 탭 ----------
 function showTab(name) {
-  for (const [tab, panel, key] of [['tabVideo', 'videoTab', 'video'], ['tabImage', 'imageTab', 'image']]) {
+  for (const [tab, panel, key] of [['tabVideo', 'videoTab', 'video'], ['tabImage', 'imageTab', 'image'], ['tabAi', 'aiTab', 'ai']]) {
     $(tab).setAttribute('aria-selected', String(key === name));
     $(panel).hidden = key !== name;
   }
-  // 색감 · 제목 패널은 하나를 두 탭이 함께 씀
-  $(name === 'video' ? 'videoToolsSlot' : 'imageToolsSlot').appendChild($('styleTools'));
+  // 색감 · 제목 패널은 하나를 영상·이미지 탭이 함께 씀
+  if (name !== 'ai') $(name === 'video' ? 'videoToolsSlot' : 'imageToolsSlot').appendChild($('styleTools'));
   if (name === 'video') fitStage();
   else {
     video.pause();
-    fitImageStage();
+    if (name === 'image') fitImageStage();
   }
 }
 $('tabVideo').addEventListener('click', () => showTab('video'));
 $('tabImage').addEventListener('click', () => showTab('image'));
+$('tabAi').addEventListener('click', () => showTab('ai'));
 
 // ---------- 업로드 ----------
 // 끌어다 놓기 + 파일 선택을 업로드 함수에 연결

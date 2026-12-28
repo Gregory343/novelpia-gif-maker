@@ -8,6 +8,8 @@ const fs = require('fs');
 const crypto = require('crypto');
 const net = require('net');
 const { spawn, execFile } = require('child_process');
+const { Readable, Transform } = require('stream');
+const { pipeline } = require('stream/promises');
 
 const PORT = Number(process.env.PORT) || 3456;
 // 기본은 내 PC 에서만 접속 가능. ALLOW_REMOTE=1 이면 같은 사설망 / Tailscale 기기도 접속 가능
@@ -105,6 +107,7 @@ const PYTHON = process.env.PYTHON || 'python';
 const INPAINT_SCRIPT = path.join(ROOT, 'inpaint.py');
 const MOTION_SCRIPT = path.join(ROOT, 'motion.py');
 const OVERLAY_SCRIPT = path.join(ROOT, 'overlay.py');
+const AIGEN_SCRIPT = path.join(ROOT, 'aigen.py');
 const POSITIONS = ['top', 'middle', 'bottom'];
 const MAX_TITLE = 60;
 const HISTORY_LIMIT = 20;
@@ -1023,6 +1026,426 @@ app.post('/api/settings/pick-output-dir', (req, res) => {
       }
       res.json({ cancelled: false, outputDir: resolved, isDefault: resolved === path.resolve(DEFAULT_OUTPUT_DIR) });
     });
+});
+
+// ---------- AI 프롬프트 → 영상 생성 ----------
+const FAL_MODELS = [
+  'fal-ai/kling-video/v3/standard/image-to-video',
+  'wan/v2.6/image-to-video',
+  'fal-ai/minimax/video-01/image-to-video',
+];
+const AI_MODELS = { fal: FAL_MODELS, local: ['ltx'] };
+const AI_DURATIONS = [4, 5];
+// 해상도별 2:3 입력·저장 크기 (로컬 480p 는 aigen.py 가 480×704 로 저장)
+const AI_SIZES = { 480: [480, 720], 720: [720, 1080], 1080: [1080, 1620] };
+const DEFAULT_NEGATIVE = 'blurry, distorted face, extra fingers, watermark, text';
+const MAX_PROMPT = 1000;
+const MAX_AI_QUEUE = 20;
+const MAX_AI_HISTORY = 50;
+const MAX_FAL_JSON = 2 * 1024 * 1024;
+const FAL_TIMEOUT_MS = 8 * 60 * 1000;
+const FAL_POLL_MS = 3000;
+// 로컬 첫 생성은 모델 다운로드(약 30GB)가 포함되므로 넉넉하게
+const LOCAL_AI_TIMEOUT_MS = 3 * 60 * 60 * 1000;
+const MAX_AI_VIDEO = 300 * 1024 * 1024;
+const TRUSTED_MEDIA_HOSTS = ['fal.media', 'fal.ai', 'fal.run', 'storage.googleapis.com'];
+
+// API 키는 클라우드(Google 드라이브) 동기화 폴더 밖에 별도 보관
+const SECRETS_DIR = process.env.LOCALAPPDATA
+  ? path.join(process.env.LOCALAPPDATA, 'novelpia-gif-maker')
+  : path.join(os.homedir(), '.novelpia-gif-maker');
+const SECRETS_PATH = path.join(SECRETS_DIR, 'secrets.json');
+
+function loadSecrets() {
+  try {
+    if (fs.existsSync(SECRETS_PATH)) return JSON.parse(fs.readFileSync(SECRETS_PATH, 'utf8')) || {};
+  } catch { /* 손상 시 빈 값 */ }
+  return {};
+}
+
+function saveSecrets(patch) {
+  fs.mkdirSync(SECRETS_DIR, { recursive: true });
+  const next = { ...loadSecrets(), ...patch };
+  const tmp = `${SECRETS_PATH}.${crypto.randomBytes(4).toString('hex')}.tmp`;
+  try {
+    fs.writeFileSync(tmp, JSON.stringify(next, null, 2), { encoding: 'utf8', mode: 0o600 });
+    fs.renameSync(tmp, SECRETS_PATH);
+  } catch (err) {
+    fs.rmSync(tmp, { force: true });
+    throw err;
+  }
+  return next;
+}
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+// 로컬 AI 패키지 확인. 설치된 것이 확인되면 결과를 재사용하고, 아니면 요청 때마다 다시 확인
+let localAiCache = null;
+function checkLocalAi() {
+  if (localAiCache) return localAiCache;
+  const code = [
+    'import importlib.util, json',
+    'names = ["torch", "diffusers", "transformers", "accelerate", "safetensors", "sentencepiece"]',
+    'missing = [n for n in names if importlib.util.find_spec(n) is None]',
+    'cuda = False',
+    'try:',
+    '    import torch',
+    '    cuda = torch.cuda.is_available()',
+    'except Exception:',
+    '    pass',
+    'print(json.dumps({"missing": missing, "cuda": cuda}))',
+  ].join('\n');
+  const check = new Promise((resolve) => {
+    execFile(PYTHON, ['-c', code], { windowsHide: true, timeout: 120000, env: PYTHON_ENV }, (err, stdout) => {
+      let result = null;
+      if (!err) {
+        try { result = JSON.parse(stdout.trim().split(/\r?\n/).pop()); } catch { /* 아래 기본값 */ }
+      }
+      const info = result
+        ? { installed: !result.missing.length, missing: result.missing, cudaAvailable: result.cuda }
+        : { installed: false, missing: ['python'], cudaAvailable: false };
+      if (!info.installed) localAiCache = null;
+      resolve(info);
+    });
+  });
+  localAiCache = check;
+  return check;
+}
+checkLocalAi();
+
+const falKey = () => {
+  const key = loadSecrets().falApiKey;
+  return typeof key === 'string' && key ? key : null;
+};
+const maskKey = (key) => (key.length > 12 ? `${key.slice(0, 4)}••••••${key.slice(-4)}` : '••••••');
+
+app.get('/api/ai/status', async (req, res) => {
+  const [local, gpu] = await Promise.all([checkLocalAi(), gpuInfo]);
+  const key = falKey();
+  const canConfigureKey = isLocalClient(req);
+  res.json({
+    local: { installed: local.installed, missing: local.missing },
+    cudaAvailable: local.cudaAvailable,
+    gpu,
+    falKeyConfigured: Boolean(key),
+    falKeyMasked: key && canConfigureKey ? maskKey(key) : null,
+    canConfigureKey,
+  });
+});
+
+app.post('/api/ai/config', (req, res) => {
+  if (!isLocalClient(req)) return res.status(403).json({ error: 'API 키 설정은 PC 에서 직접 접속했을 때만 가능합니다.' });
+  const body = req.body || {};
+  let falApiKey;
+  if (body.clearFalKey !== true) {
+    falApiKey = typeof body.falApiKey === 'string' ? body.falApiKey.trim() : '';
+    // HTTP 헤더에 넣을 수 있는 공백 없는 ASCII 만 허용
+    if (!/^[\x21-\x7e]{8,200}$/.test(falApiKey)) {
+      return res.status(400).json({ error: 'API 키 형식이 올바르지 않습니다. fal.ai 에서 복사한 키를 그대로 붙여 넣어 주세요.' });
+    }
+  }
+  try {
+    saveSecrets({ falApiKey });
+  } catch (err) {
+    console.error(err.message);
+    return res.status(500).json({ error: '설정을 저장할 수 없습니다.' });
+  }
+  res.json({ falKeyConfigured: Boolean(falApiKey), falKeyMasked: falApiKey ? maskKey(falApiKey) : null });
+});
+
+// --- 작업 큐: 한 번에 1건만 실행, 최근 20건 보관 ---
+const aiJobs = new Map();
+const aiQueue = [];
+let aiRunning = false;
+
+function pruneAiJobs() {
+  let finished = 0;
+  for (const job of aiJobs.values()) {
+    if (job.state.status === 'done' || job.state.status === 'error') finished += 1;
+  }
+  for (const [id, job] of aiJobs) {
+    if (finished <= MAX_AI_HISTORY) break;
+    if (job.state.status === 'done' || job.state.status === 'error') {
+      aiJobs.delete(id);
+      finished -= 1;
+    }
+  }
+}
+
+async function runAiQueue() {
+  if (aiRunning) return;
+  aiRunning = true;
+  while (aiQueue.length) {
+    const { state, request } = aiQueue.shift();
+    Object.assign(state, { status: 'running', message: '준비 중…', progress: 1 });
+    try {
+      const result = await runAiJob(request, (progress, message) => Object.assign(state, { progress, message }));
+      Object.assign(state, result, { status: 'done', message: '완료', progress: 100 });
+    } catch (err) {
+      console.error(err.message);
+      Object.assign(state, { status: 'error', message: err.message });
+    }
+    pruneAiJobs();
+  }
+  aiRunning = false;
+}
+
+async function runAiJob(request, report) {
+  const { engine, resolution, duration, image } = request;
+  const [width, height] = AI_SIZES[resolution];
+  const input = path.join(TEMP_DIR, `${crypto.randomUUID()}_ai.png`);
+  const raw = path.join(TEMP_DIR, `${crypto.randomUUID()}_ai_raw.mp4`);
+  const rendered = path.join(TEMP_DIR, `${crypto.randomUUID()}_ai.mp4`);
+  try {
+    const cover = `scale=${width}:${height}:force_original_aspect_ratio=increase:flags=lanczos,crop=${width}:${height},setsar=1`;
+    await ffmpeg(['-i', image, '-vf', cover, '-frames:v', '1', '-update', '1', input]);
+    if (engine === 'fal') {
+      await generateWithFal({ ...request, input, output: raw }, report);
+      report(92, '길이·해상도 맞추는 중…');
+      await ffmpeg(['-i', raw, '-map', '0:v:0', '-t', String(duration), '-vf', cover, '-an',
+        '-c:v', 'libx264', '-preset', 'medium', '-crf', '18', '-pix_fmt', 'yuv420p', '-movflags', '+faststart', rendered]);
+    } else {
+      await generateLocally({ ...request, input, output: rendered }, report);
+    }
+    return publishAiVideo(rendered);
+  } finally {
+    removeFiles([input, raw, rendered]);
+  }
+}
+
+// 결과를 저장 폴더에 두고, 탭 1에서 바로 편집할 수 있게 uploads/ 에도 복사
+async function publishAiVideo(rendered) {
+  const filename = outputName('mp4');
+  const output = path.join(getOutputDir(), filename);
+  moveFileSync(rendered, output);
+  const videoId = crypto.randomUUID();
+  const copy = path.join(UPLOAD_DIR, `${videoId}.mp4`);
+  fs.copyFileSync(output, copy);
+  const meta = await getMeta(copy);
+  const bytes = fs.statSync(output).size;
+  const previewUrl = `/api/video/${videoId}`;
+  const { width, height, duration, fps } = meta;
+  return {
+    filename,
+    url: `/api/output/${filename}`,
+    downloadUrl: `/api/download/${filename}`,
+    bytes,
+    width,
+    height,
+    duration,
+    videoId,
+    previewUrl,
+    videoMeta: { id: videoId, width, height, duration, fps, size: bytes, previewUrl },
+  };
+}
+
+// --- fal.ai ---
+// API 키는 fal 의 큐 서버에만 보냄
+function falQueueUrl(value) {
+  const url = new URL(String(value));
+  if (url.protocol !== 'https:' || url.host !== 'queue.fal.run') throw new Error('fal.ai 가 알 수 없는 주소를 돌려주었습니다.');
+  return url.href;
+}
+
+async function falRequest(url, key, options = {}) {
+  let res;
+  try {
+    res = await fetch(url, {
+      ...options,
+      headers: { Authorization: `Key ${key}`, ...(options.body ? { 'Content-Type': 'application/json' } : {}) },
+      redirect: 'error',
+      signal: AbortSignal.timeout(60000),
+    });
+  } catch {
+    throw new Error('fal.ai 에 연결하지 못했습니다. 인터넷 연결을 확인해 주세요.');
+  }
+  const contentLength = Number(res.headers.get('content-length') || 0);
+  if (contentLength > MAX_FAL_JSON) throw new Error('fal.ai 응답 크기가 너무 큽니다.');
+  const text = await res.text().catch(() => '');
+  if (Buffer.byteLength(text, 'utf8') > MAX_FAL_JSON) throw new Error('fal.ai 응답 크기가 너무 큽니다.');
+  let data = null;
+  try { data = text ? JSON.parse(text) : null; } catch { data = null; }
+  if (res.ok && data) return data;
+  if (res.status === 401) throw new Error('fal.ai API 키가 올바르지 않습니다. 키를 다시 저장해 주세요.');
+  const detail = data ? String(typeof data.detail === 'string' ? data.detail : JSON.stringify(data.detail ?? data.error ?? data)).slice(0, 300) : '';
+  const err = new Error(`fal.ai 요청 실패 (${res.status}) ${detail}`);
+  err.status = res.status;
+  throw err;
+}
+
+function falInput({ model, prompt, negative, resolution }, imageUrl) {
+  // Kling v3 는 start_image_url, Wan/Hailuo 는 image_url 을 사용
+  if (model.includes('kling')) {
+    return { prompt, start_image_url: imageUrl, duration: '5', ...(negative ? { negative_prompt: negative } : {}) };
+  }
+  if (model.includes('wan')) {
+    return { prompt, image_url: imageUrl, resolution: resolution === 480 ? '480p' : '720p', ...(negative ? { negative_prompt: negative } : {}) };
+  }
+  return { prompt, image_url: imageUrl }; // Hailuo 는 부정 프롬프트를 받지 않음
+}
+
+async function generateWithFal(request, report) {
+  const { model, input, output, key } = request;
+  const imageUrl = `data:image/png;base64,${fs.readFileSync(input).toString('base64')}`;
+  report(5, 'fal.ai 에 요청을 보내는 중…');
+  const submitted = await falRequest(`https://queue.fal.run/${model}`, key,
+    { method: 'POST', body: JSON.stringify(falInput(request, imageUrl)) });
+  const statusUrl = falQueueUrl(submitted.status_url);
+  const responseUrl = falQueueUrl(submitted.response_url);
+
+  const began = Date.now();
+  let failures = 0;
+  for (;;) {
+    if (Date.now() - began > FAL_TIMEOUT_MS) {
+      // 대기 중인 요청은 취소해 불필요한 과금을 줄임
+      if (submitted.cancel_url) {
+        await falRequest(falQueueUrl(submitted.cancel_url), key, { method: 'PUT' }).catch(() => {});
+      }
+      throw new Error('fal.ai 생성이 8분 안에 끝나지 않았습니다. 잠시 후 다시 시도해 주세요.');
+    }
+    await sleep(FAL_POLL_MS);
+    let status;
+    try {
+      status = await falRequest(statusUrl, key);
+      failures = 0;
+    } catch (err) {
+      // 일시적인 통신 오류로 유료 작업을 버리지 않음
+      if ((err.status && err.status < 500 && err.status !== 429) || ++failures >= 5) throw err;
+      continue;
+    }
+    if (status.status === 'COMPLETED') {
+      if (status.error) throw new Error(`fal.ai 생성 실패: ${String(status.error).slice(0, 300)}`);
+      break;
+    }
+    if (status.status !== 'IN_QUEUE' && status.status !== 'IN_PROGRESS') {
+      throw new Error(`fal.ai 생성 실패 (상태: ${String(status.status).slice(0, 40)})`);
+    }
+    const sec = Math.round((Date.now() - began) / 1000);
+    report(Math.min(85, 10 + Math.round(sec / 2)),
+      status.status === 'IN_QUEUE' ? `fal.ai 대기열에서 기다리는 중… (${sec}초)` : `fal.ai 에서 영상 생성 중… (${sec}초)`);
+  }
+
+  const result = await falRequest(responseUrl, key);
+  if (!result.video?.url) throw new Error('fal.ai 응답에 영상이 없습니다.');
+  report(88, '영상 내려받는 중…');
+  await downloadTrusted(result.video.url, output);
+}
+
+function isTrustedMediaUrl(url) {
+  return url.protocol === 'https:' && !url.port && !url.username && !url.password
+    && TRUSTED_MEDIA_HOSTS.some((host) => url.hostname === host || url.hostname.endsWith(`.${host}`));
+}
+
+// 리디렉션도 한 단계씩 도메인을 확인하며 내려받음 (API 키는 보내지 않음)
+async function downloadTrusted(address, output) {
+  let url = new URL(String(address));
+  const signal = AbortSignal.timeout(5 * 60 * 1000);
+  for (let hop = 0; hop < 5; hop += 1) {
+    if (!isTrustedMediaUrl(url)) throw new Error('신뢰할 수 없는 주소의 영상이라 내려받지 않았습니다.');
+    const res = await fetch(url, { redirect: 'manual', signal });
+    if (res.status >= 300 && res.status < 400 && res.headers.get('location')) {
+      url = new URL(res.headers.get('location'), url);
+      continue;
+    }
+    if (!res.ok || !res.body) throw new Error(`영상을 내려받지 못했습니다. (${res.status})`);
+    let total = 0;
+    const limit = new Transform({
+      transform(chunk, encoding, done) {
+        total += chunk.length;
+        done(total > MAX_AI_VIDEO ? new Error('결과 영상이 너무 큽니다.') : null, chunk);
+      },
+    });
+    await pipeline(Readable.fromWeb(res.body), limit, fs.createWriteStream(output));
+    return;
+  }
+  throw new Error('영상을 내려받지 못했습니다. (리디렉션 과다)');
+}
+
+// --- 내 PC 로컬 AI ---
+function generateLocally({ input, output, prompt, negative, duration, resolution, model }, report) {
+  return new Promise((resolve, reject) => {
+    // '--옵션=값' 형태라 '-' 로 시작하는 프롬프트도 값으로 처리됨
+    const child = spawn(PYTHON, [AIGEN_SCRIPT, `--input=${input}`, `--output=${output}`, `--prompt=${prompt}`,
+      `--negative=${negative}`, `--duration=${duration}`, `--resolution=${resolution}`, `--model=${model}`],
+    { windowsHide: true, env: PYTHON_ENV, stdio: ['ignore', 'pipe', 'pipe'] });
+    let pending = '';
+    let stderr = '';
+    const timer = setTimeout(() => child.kill(), LOCAL_AI_TIMEOUT_MS);
+    child.stdout.setEncoding('utf8');
+    child.stderr.setEncoding('utf8');
+    child.stdout.on('data', (d) => {
+      const lines = (pending + d).split(/\r?\n/);
+      pending = lines.pop().slice(-1000);
+      for (const line of lines) {
+        const match = line.match(/^PROGRESS (\d+) (.*)$/);
+        if (match) report(Number(match[1]), match[2]);
+      }
+    });
+    child.stderr.on('data', (d) => { stderr = (stderr + d).slice(-4000); });
+    child.on('error', () => {
+      clearTimeout(timer);
+      reject(new Error('Python 을 실행할 수 없습니다. 설치 및 PATH 설정을 확인하세요.'));
+    });
+    child.on('close', (code) => {
+      clearTimeout(timer);
+      if (code === 0) return resolve();
+      console.error(stderr.trim());
+      reject(new Error(stderr.trim().split(/\r?\n/).pop() || `로컬 AI 생성 실패 (종료 코드 ${code})`));
+    });
+  });
+}
+
+app.post('/api/ai/generate', async (req, res) => {
+  const body = req.body || {};
+  const fail = (message) => res.status(400).json({ error: message });
+  const { engine, model } = body;
+  if (engine !== 'fal' && engine !== 'local') return fail('알 수 없는 생성 엔진입니다.');
+  if (engine === 'fal' && !isLocalClient(req)) {
+    return res.status(403).json({ error: '외부 유료 API(fal.ai) 생성은 과금 보호를 위해 PC 에서 직접 접속했을 때만 허용됩니다.' });
+  }
+  if (!AI_MODELS[engine].includes(model)) return fail('지원하지 않는 모델입니다.');
+  const key = engine === 'fal' ? falKey() : null;
+  if (engine === 'fal' && !key) return fail('fal.ai API 키가 없습니다. PC 에서 "외부 API 키 설정"에 키를 먼저 저장해 주세요.');
+  if (engine === 'local') {
+    const local = await checkLocalAi();
+    if (!local.installed) return fail('로컬 AI 패키지가 설치되지 않았습니다. 로컬AI_설치하기.bat을 실행해 주세요.');
+    if (!local.cudaAvailable) return fail('로컬 AI 는 NVIDIA GPU 와 CUDA 버전 PyTorch 가 필요합니다.');
+  }
+  const duration = Number(body.duration);
+  const resolution = Number(body.resolution);
+  if (!AI_DURATIONS.includes(duration) || !Object.hasOwn(AI_SIZES, resolution)) return fail('길이 또는 해상도 설정이 올바르지 않습니다.');
+  const clean = (value) => String(value ?? '').replace(/[\u0000-\u001f\u007f]+/g, ' ').trim().slice(0, MAX_PROMPT);
+  const prompt = clean(body.prompt);
+  if (!prompt) return fail('움직임 프롬프트를 입력해 주세요.');
+  const image = findImage(body.imageId);
+  if (!image) return res.status(404).json({ error: '시작 이미지를 찾을 수 없습니다. 다시 업로드해 주세요.' });
+  if ([...aiJobs.values()].filter((j) => ['queued', 'running'].includes(j.state.status)).length >= MAX_AI_QUEUE) {
+    return res.status(429).json({ error: '대기 중인 AI 작업이 너무 많습니다. 잠시 후 다시 시도해 주세요.' });
+  }
+
+  const jobId = crypto.randomUUID();
+  const state = { jobId, status: 'queued', message: '대기 중…', progress: 0 };
+  const request = {
+    engine,
+    model,
+    key,
+    image,
+    prompt,
+    negative: clean(body.negativePrompt ?? DEFAULT_NEGATIVE),
+    duration,
+    resolution,
+  };
+  aiJobs.set(jobId, { state });
+  aiQueue.push({ state, request });
+  pruneAiJobs();
+  runAiQueue();
+  res.status(202).json({ jobId });
+});
+
+app.get('/api/ai/job/:jobId', (req, res) => {
+  const job = aiJobs.get(req.params.jobId);
+  if (!job) return res.status(404).json({ error: '작업을 찾을 수 없습니다. 서버가 다시 시작됐다면 "최근 만든 표지"를 확인하세요.' });
+  res.json(job.state);
 });
 
 // ---------- 최근 만든 표지 ----------

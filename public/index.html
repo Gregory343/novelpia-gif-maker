@@ -19,6 +19,7 @@
   <nav class="tabs" role="tablist">
     <button type="button" role="tab" id="tabVideo" aria-selected="true" aria-controls="videoTab">영상 · GIF → 표지 변환</button>
     <button type="button" role="tab" id="tabImage" aria-selected="false" aria-controls="imageTab">이미지 → 4초 모션 표지</button>
+    <button type="button" role="tab" id="tabAi" aria-selected="false" aria-controls="aiTab">✨ AI 프롬프트 생성</button>
   </nav>
 
   <section id="topResult" class="panel result top-result" aria-labelledby="resultHeading" hidden>
@@ -56,6 +57,7 @@
       <h2 id="resultHeading">완성!</h2>
       <dl id="resultMeta"></dl>
       <p id="resultWarn" class="warn" hidden></p>
+      <button id="useVideoBtn" type="button" class="primary use-video" hidden>✂️ 이 영상으로 표지 GIF 만들기 →</button>
       <div class="row">
         <a id="downloadLink" class="button primary" download>다운로드</a>
         <button id="openFolderBtn" type="button">출력 폴더 열기</button>
@@ -424,6 +426,86 @@
     </aside>
   </main>
 
+  <main id="aiTab" role="tabpanel" aria-labelledby="tabAi" hidden>
+    <section class="column">
+      <label id="aiDropzone" class="panel dropzone">
+        <input id="aiImageInput" type="file" accept=".png,.jpg,.jpeg,.webp,image/png,image/jpeg,image/webp" hidden>
+        <strong>시작 이미지 (필수)</strong>
+        <span>이미지를 여기로 끌어다 놓거나 클릭해서 선택</span>
+        <small>PNG · JPG · WebP, 최대 30MB</small>
+        <small id="aiImageStatus" role="status"></small>
+      </label>
+      <div id="aiPreview" class="panel" hidden>
+        <img id="aiSourceImage" alt="AI 영상의 시작 이미지">
+        <p class="info" id="aiImageInfo"></p>
+        <p class="hint">표지 비율(2:3)에 맞게 가운데를 잘라 사용합니다. 화면에 보이는 영역이 영상이 됩니다.</p>
+      </div>
+    </section>
+
+    <aside class="column side">
+      <div class="panel action">
+        <button id="aiBtn" type="button" class="primary" disabled>✨ AI 영상 생성</button>
+        <progress id="aiProgress" max="100" value="0" aria-label="AI 생성 진행률" hidden></progress>
+        <p id="aiMessage" role="status"></p>
+      </div>
+      <div class="panel">
+        <h2>생성 엔진</h2>
+        <label>엔진
+          <select id="aiEngine">
+            <option value="fal">외부 API · fal.ai (고화질 · 유료)</option>
+            <option value="local">내 PC 로컬 AI (무료 · 워터마크 0%)</option>
+          </select>
+        </label>
+        <label>모델
+          <select id="aiModel"></select>
+        </label>
+
+        <h2>움직임 프롬프트</h2>
+        <div class="row presets" id="aiPresets">
+          <button type="button" data-prompt="hair and clothes gently fluttering in the wind">💨 머리카락·옷자락 휘날림</button>
+          <button type="button" data-prompt="the character slowly blinks and gives a subtle, soft smile">✨ 눈 깜빡임 + 은은한 미소</button>
+          <button type="button" data-prompt="magical power awakening, glowing light particles rising around the character">🔥 마력 각성 + 빛 입자</button>
+          <button type="button" data-prompt="slow cinematic camera zoom in, soft depth of field">🎬 영화 같은 천천히 줌인</button>
+        </div>
+        <label>프롬프트 (영어 권장 · 로컬 AI 는 한국어를 거의 알아듣지 못합니다)
+          <textarea id="aiPrompt" rows="4" maxlength="1000" placeholder="예) hair gently fluttering in the wind, the character slowly blinks"></textarea>
+        </label>
+        <label>부정 프롬프트 (선택)
+          <input id="aiNegative" type="text" maxlength="1000" value="blurry, distorted face, extra fingers, watermark, text">
+        </label>
+        <div class="grid">
+          <label>길이
+            <select id="aiDuration">
+              <option value="4" selected>4초</option>
+              <option value="5">5초</option>
+            </select>
+          </label>
+          <label>해상도
+            <select id="aiResolution">
+              <option value="480">480p</option>
+              <option value="720" selected>720p</option>
+              <option value="1080">1080p</option>
+            </select>
+          </label>
+        </div>
+        <div id="aiCompat" class="compat" role="status"></div>
+      </div>
+      <details id="aiKeyBox" class="panel" hidden>
+        <summary>🔑 외부 API 키 설정</summary>
+        <p class="info" id="aiKeyState"></p>
+        <label>fal.ai API 키
+          <input id="aiKeyInput" type="password" autocomplete="off" spellcheck="false" placeholder="fal.ai 에서 발급한 키를 붙여 넣으세요">
+        </label>
+        <div class="row">
+          <button id="aiKeySave" type="button">저장</button>
+          <button id="aiKeyClear" type="button">삭제</button>
+        </div>
+        <p class="hint">키는 이 PC 의 config.local.json 에 저장됩니다. 발급: <a href="https://fal.ai/dashboard/keys" target="_blank" rel="noopener noreferrer">fal.ai/dashboard/keys</a></p>
+        <p id="aiKeyMessage" class="hint" role="status"></p>
+      </details>
+    </aside>
+  </main>
+
   <details id="historySection" class="panel history" open>
     <summary>최근 만든 표지</summary>
     <div id="outputDirBar" class="row" style="margin: 8px 0 10px; align-items: center; gap: 8px; flex-wrap: wrap;" hidden>
@@ -441,5 +523,6 @@
   <script src="studio.js"></script>
   <script src="motion.js"></script>
   <script src="livepreview.js"></script>
+  <script src="aigen.js"></script>
 </body>
 </html>

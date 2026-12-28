@@ -217,6 +217,7 @@ const decorationText = (data) => [data.colorAdjusted && '색감 보정', data.ov
 // ---------- 상단 결과 뷰어 ----------
 let viewerRequest = 0; // 늦게 도착한 상세 정보 응답이 새 결과를 덮지 않게
 let viewerFile = null;
+let viewerVideoMeta = null; // AI 로 만든 영상이면 탭 1 로 넘길 정보
 
 function setViewerMedia(image, clip, url, isVideo) {
   image.hidden = isVideo;
@@ -234,9 +235,11 @@ function setViewerMedia(image, clip, url, isVideo) {
   }
 }
 
-function openViewer({ heading = '완성!', filename, url, downloadUrl, isVideo = false, rows, warn = '', before = null }) {
+function openViewer({ heading = '완성!', filename, url, downloadUrl, isVideo = false, rows, warn = '', before = null, videoMeta = null }) {
   viewerRequest += 1;
   viewerFile = filename;
+  viewerVideoMeta = videoMeta;
+  $('useVideoBtn').hidden = !videoMeta;
   setViewerMedia($('resultImg'), $('resultVideo'), url, isVideo);
   setViewerMedia($('resultThumb'), $('resultThumbVideo'), url, isVideo);
   setCompare(before);
@@ -253,6 +256,7 @@ function openViewer({ heading = '완성!', filename, url, downloadUrl, isVideo =
 function closeViewer() {
   viewerRequest += 1;
   viewerFile = null;
+  viewerVideoMeta = null;
   $('topResult').hidden = true;
   setViewerMedia($('resultImg'), $('resultVideo'), '', false);
   setViewerMedia($('resultThumb'), $('resultThumbVideo'), '', false);
