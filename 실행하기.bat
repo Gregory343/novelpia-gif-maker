@@ -147,6 +147,8 @@ if not exist "%STATE_DIR%" mkdir "%STATE_DIR%"
 echo ok > "%SETUP_MARK%"
 
 :run
+rem 이미 켜져 있는 이전 버전 노벨피아 GIF 메이커가 있으면 안전하게 종료 후 재시작
+powershell -NoProfile -Command "try { $h = Invoke-RestMethod -Uri 'http://127.0.0.1:3456/api/health' -TimeoutSec 1; if ($h.app -eq 'novelpia-gif-maker') { Get-NetTCPConnection -LocalPort 3456 -State Listen -ErrorAction SilentlyContinue | ForEach-Object { Stop-Process -Id $_.OwningProcess -Force -ErrorAction SilentlyContinue }; Start-Sleep -Milliseconds 400 } } catch {}" >nul 2>nul
 set OPEN_BROWSER=1
 node "%APP_DIR%\server.js"
 if errorlevel 1 if not exist "%APP_DIR%\node_modules\express" if exist "%SETUP_MARK%" del /f /q "%SETUP_MARK%" >nul 2>nul
