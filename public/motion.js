@@ -170,7 +170,10 @@ $('durationNum').addEventListener('change', (e) => {
 });
 
 // ---------- 생성 ----------
-const MOTION_LABELS = { none: '없음', zoomin: '줌인', zoomout: '줌아웃', breath: '숨쉬기', pan: '좌우 패닝', float: '부유 / 살짝 흔들림' };
+const MOTION_LABELS = {
+  none: '없음', zoomin: '줌인', zoomout: '줌아웃', breath: '숨쉬기', pan: '좌우 패닝', float: '부유 / 살짝 흔들림',
+  tilt: '상하 틸트', orbit: '원형 패닝', sway: '시네마틱 기울기', shake: '임팩트 진동', heartbeat: '심장 박동 줌',
+};
 const TRANSITION_LABELS = { crossfade: '부드러운 페이드', dissolve_hold: '유지 후 전환' };
 const EFFECT_LABELS = { sparkle: '✨ 스파클', snow: '❄️ 눈', petals: '🌸 벚꽃', embers: '🔥 불씨', sweep: '🌟 빛줄기', rain: '🌧️ 비', lightning: '⚡ 번개', mist: '🌫️ 안개', aura: '🔮 마력 오라', glow: '✨ 글로우', bokeh: '🫧 보케', droplets: '💧 물방울' };
 

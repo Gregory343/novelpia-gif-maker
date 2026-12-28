@@ -7,6 +7,12 @@ const GENRES = {
   dark: { motion: 'float', effects: ['embers', 'mist', 'lightning'], intensity: 'medium' },
   noir: { motion: 'zoomin', effects: ['rain', 'droplets'], intensity: 'medium' },
   holy: { motion: 'breath', effects: ['sweep', 'sparkle', 'glow'], intensity: 'medium' },
+  winter: { motion: 'sway', effects: ['snow', 'bokeh', 'glow'], intensity: 'medium' },
+  awaken: { motion: 'shake', effects: ['aura', 'lightning', 'sparkle'], intensity: 'high' },
+  thriller: { motion: 'heartbeat', effects: ['mist', 'sweep'], intensity: 'medium' },
+  dream: { motion: 'orbit', effects: ['bokeh', 'aura', 'glow'], intensity: 'medium' },
+  martial: { motion: 'tilt', effects: ['embers', 'sweep', 'mist'], intensity: 'medium' },
+  youth: { motion: 'pan', effects: ['petals', 'sparkle', 'sweep'], intensity: 'low' },
 };
 $('genrePresets').addEventListener('click', (e) => {
   const genre = GENRES[e.target.dataset.genre];
@@ -28,7 +34,10 @@ $('genrePresets').addEventListener('click', (e) => {
   const bg = base.getContext('2d');
   const ctx = fx.getContext('2d');
   const TAU = Math.PI * 2;
-  const ZOOM = { zoomin: 1.12, zoomout: 1.12, breath: 1.06, pan: 1.12, float: 1.07 };
+  const ZOOM = {
+    zoomin: 1.12, zoomout: 1.12, breath: 1.06, pan: 1.12, float: 1.07,
+    tilt: 1.12, orbit: 1.12, sway: 1.08, shake: 1.08, heartbeat: 1.08,
+  };
   const AMOUNT = { low: 0.5, medium: 1, high: 1.8 };
   let running = false;
   let endPreview = null; // 끝 이미지 (선택)
@@ -187,11 +196,18 @@ $('genrePresets').addEventListener('click', (e) => {
   const ORDER = ['glow', 'mist', 'sweep', 'aura', 'snow', 'petals', 'embers', 'sparkle', 'rain', 'bokeh', 'lightning', 'droplets'];
 
   // 크롭 영역 area 를 zoom/pan/tilt 로 그림
-  function drawView(image, area, zoom, pan, tilt, alpha) {
+  function drawView(image, area, zoom, pan, tilt, alpha, angle = 0) {
     const w = area.w / zoom;
     const h = area.h / zoom;
+    bg.save();
     bg.globalAlpha = alpha;
+    if (angle) {
+      bg.translate(W / 2, H / 2);
+      bg.rotate((-angle * Math.PI) / 180);
+      bg.translate(-W / 2, -H / 2);
+    }
     bg.drawImage(image, area.x + (area.w - w) * (0.5 + pan * 0.5), area.y + (area.h - h) * (0.5 + tilt * 0.5), w, h, 0, 0, W, H);
+    bg.restore();
   }
 
   function drawCamera(image, area, p, alpha) {
@@ -200,6 +216,19 @@ $('genrePresets').addEventListener('click', (e) => {
     if (motion === 'breath') return drawView(image, area, 1 + ((zoom - 1) * (1 - Math.cos(TAU * p))) / 2, 0, 0, alpha);
     if (motion === 'pan') return drawView(image, area, zoom, Math.sin(TAU * p), 0, alpha);
     if (motion === 'float') return drawView(image, area, zoom, 0.45 * Math.sin(TAU * p), 0.8 * Math.cos(TAU * p), alpha);
+    if (motion === 'tilt') return drawView(image, area, zoom, 0, Math.sin(TAU * p), alpha);
+    if (motion === 'orbit') return drawView(image, area, zoom, 0.75 * Math.sin(TAU * p), 0.75 * Math.cos(TAU * p), alpha);
+    if (motion === 'sway') return drawView(image, area, zoom, 0.25 * Math.sin(TAU * p), 0, alpha, 1.8 * Math.sin(TAU * p));
+    if (motion === 'shake') {
+      const px = 0.35 * Math.sin(5 * TAU * p) + 0.25 * Math.sin(11 * TAU * p) + 0.15 * Math.cos(17 * TAU * p);
+      const py = 0.35 * Math.cos(7 * TAU * p) + 0.25 * Math.sin(13 * TAU * p) + 0.15 * Math.sin(19 * TAU * p);
+      return drawView(image, area, zoom, px, py, alpha, 0.7 * Math.sin(9 * TAU * p));
+    }
+    if (motion === 'heartbeat') {
+      const q = p % 1;
+      const pulse = Math.exp(-(((q - 0.18) / 0.045) ** 2)) + 0.75 * Math.exp(-(((q - 0.34) / 0.055) ** 2));
+      return drawView(image, area, 1 + 0.08 * pulse, 0, 0, alpha);
+    }
     if (motion === 'zoomin' || motion === 'zoomout') {
       const at = (q) => {
         const progress = (q + 0.25) / 1.25;
@@ -280,7 +309,7 @@ $('genrePresets').addEventListener('click', (e) => {
   $('genrePresets')?.addEventListener('click', (e) => {
     if (e.target.closest('button[data-genre]')) autoStartPreview();
   });
-  for (const id of ['motionType', 'intensity', 'transition', 'motionDuration', 'motionDurationNum']) {
+  for (const id of ['motionType', 'intensity', 'transition', 'durationRange', 'durationNum']) {
     $(id)?.addEventListener('change', autoStartPreview);
   }
   sourceImage.addEventListener('load', () => {

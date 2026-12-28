@@ -25,11 +25,13 @@ MAX_PIXELS = 60_000_000
 TAU = math.pi * 2
 ZOOM = 0.12        # 줌 인/아웃 폭
 BREATH = 0.06      # 호흡 줌 폭
-PAN_ZOOM = 1.12    # 패닝할 때 확보하는 여유
-FLOAT_ZOOM = 1.07  # 부유 모션이 흔들릴 여유
+PAN_ZOOM = 1.12    # 패닝·틸트·원형 패닝 여유
+FLOAT_ZOOM = 1.07  # 부유 모션 여유
+SWAY_ZOOM = 1.08   # 기울기·진동 회전 시 모서리 여유
+HEART_ZOOM = 0.08  # 심장 박동 줌 폭
 FADE = 0.25        # 줌 인/아웃 루프 연결용 디졸브 구간
 INTENSITY = {"low": 0.5, "medium": 1.0, "high": 1.8}
-MOTIONS = ["none", "zoomin", "zoomout", "breath", "pan", "float"]
+MOTIONS = ["none", "zoomin", "zoomout", "breath", "pan", "float", "tilt", "orbit", "sway", "shake", "heartbeat"]
 EFFECTS = ["sparkle", "snow", "petals", "embers", "sweep", "rain", "lightning", "mist", "aura", "glow", "bokeh", "droplets"]
 TRANSITIONS = ["crossfade", "dissolve_hold"]
 
@@ -95,8 +97,12 @@ class Camera:
 
     def __init__(self, image, crop, width, height, motion, color=None):
         self.width, self.height, self.motion = width, height, motion
-        self.max_zoom = {"zoomin": 1 + ZOOM, "zoomout": 1 + ZOOM, "breath": 1 + BREATH, "pan": PAN_ZOOM,
-                         "float": FLOAT_ZOOM}.get(motion, 1.0)
+        self.max_zoom = {
+            "zoomin": 1 + ZOOM, "zoomout": 1 + ZOOM, "breath": 1 + BREATH,
+            "pan": PAN_ZOOM, "float": FLOAT_ZOOM,
+            "tilt": PAN_ZOOM, "orbit": PAN_ZOOM,
+            "sway": SWAY_ZOOM, "shake": SWAY_ZOOM, "heartbeat": 1 + HEART_ZOOM,
+        }.get(motion, 1.0)
         x, y, w, h = (int(round(crop[key])) for key in ("x", "y", "w", "h"))
         region = image.crop((x, y, x + w, y + h))
         # 원본 해상도에서 한 번에 고품질 축소/확대 (가장 크게 확대할 때 필요한 크기)
@@ -104,15 +110,24 @@ class Camera:
         resized = region.resize(size, Image.LANCZOS)
         self.source = adjust_color(cv2.cvtColor(np.asarray(resized), cv2.COLOR_RGB2BGR), color)
 
-    def view(self, zoom, pan=0.0, tilt=0.0):
-        """zoom: 1 이면 크롭 전체. pan: -1(왼쪽 끝) ~ 1(오른쪽 끝). tilt: -1(위) ~ 1(아래)."""
+    def view(self, zoom, pan=0.0, tilt=0.0, angle=0.0):
+        """zoom: 1 이면 크롭 전체. pan: -1~1. tilt: -1~1. angle: 회전 각도(도)."""
         sh, sw = self.source.shape[:2]
         step_x = sw / self.width / zoom
         step_y = sh / self.height / zoom
-        left = (sw - step_x * self.width) * (0.5 + pan * 0.5)
-        top = (sh - step_y * self.height) * (0.5 + tilt * 0.5)
-        # 픽셀 중심 기준 매핑 (dst → src)
-        matrix = np.float32([[step_x, 0, left + step_x * 0.5 - 0.5], [0, step_y, top + step_y * 0.5 - 0.5]])
+        cx = (sw - step_x * self.width) * (0.5 + pan * 0.5) + step_x * self.width * 0.5
+        cy = (sh - step_y * self.height) * (0.5 + tilt * 0.5) + step_y * self.height * 0.5
+        dcx, dcy = (self.width - 1) * 0.5, (self.height - 1) * 0.5
+        rad = math.radians(angle)
+        cos_a, sin_a = math.cos(rad), math.sin(rad)
+        # 출력 픽셀 중심 (dx, dy) → 회전 및 스케일 → 원본 좌표 (sx, sy)
+        a = cos_a * step_x
+        b = sin_a * step_x
+        c = -sin_a * step_y
+        d = cos_a * step_y
+        tx = (cx - 0.5) - (a * dcx + b * dcy)
+        ty = (cy - 0.5) - (c * dcx + d * dcy)
+        matrix = np.float32([[a, b, tx], [c, d, ty]])
         return cv2.warpAffine(self.source, matrix, (self.width, self.height),
                               flags=cv2.INTER_CUBIC | cv2.WARP_INVERSE_MAP, borderMode=cv2.BORDER_REFLECT)
 
@@ -123,6 +138,21 @@ class Camera:
             return self.view(PAN_ZOOM, math.sin(TAU * p))
         if self.motion == "float":  # 작은 타원을 그리며 떠다님 (상하가 더 크게)
             return self.view(FLOAT_ZOOM, 0.45 * math.sin(TAU * p), 0.8 * math.cos(TAU * p))
+        if self.motion == "tilt":  # 세로 표지 상하 훑어보기
+            return self.view(PAN_ZOOM, 0.0, math.sin(TAU * p))
+        if self.motion == "orbit":  # 원형 궤도로 입체 패닝
+            return self.view(PAN_ZOOM, 0.75 * math.sin(TAU * p), 0.75 * math.cos(TAU * p))
+        if self.motion == "sway":  # 미세 기울기 회전 + 부드러운 흔들림
+            return self.view(SWAY_ZOOM, 0.25 * math.sin(TAU * p), 0.0, 1.8 * math.sin(TAU * p))
+        if self.motion == "shake":  # 액션·각성용 주기적 임팩트 진동
+            px = 0.35 * math.sin(5 * TAU * p) + 0.25 * math.sin(11 * TAU * p) + 0.15 * math.cos(17 * TAU * p)
+            py = 0.35 * math.cos(7 * TAU * p) + 0.25 * math.sin(13 * TAU * p) + 0.15 * math.sin(19 * TAU * p)
+            ang = 0.7 * math.sin(9 * TAU * p)
+            return self.view(SWAY_ZOOM, px, py, ang)
+        if self.motion == "heartbeat":  # 두근거리는 더블 펄스 줌
+            q = p % 1.0
+            pulse = math.exp(-((q - 0.18) / 0.045) ** 2) + 0.75 * math.exp(-((q - 0.34) / 0.055) ** 2)
+            return self.view(1 + HEART_ZOOM * pulse)
         if self.motion in ("zoomin", "zoomout"):
             frame = self.view(self._zoom(p))
             if p > 1 - FADE:  # 끝부분을 시작 직전 화면과 디졸브해 루프를 연결
