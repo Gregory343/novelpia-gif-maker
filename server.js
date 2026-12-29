@@ -556,6 +556,9 @@ function outputSize(size, crop) {
   return [w, (w / 2) * 3];
 }
 
+// 카메라 모션 강도 (0.2~2.0, 기본 1.0)
+const parseMotionStrength = (value) => clamp(num(value, 1), STRENGTH_MIN, STRENGTH_MAX);
+
 // 효과별 강도 · 효과 영역 검사. 형식이 잘못되면 400
 function parseFxOptions(body, effects) {
   const invalid = (message) => Object.assign(new Error(message), { status: 400 });
@@ -753,6 +756,7 @@ app.get('/api/health', async (req, res) => {
     ramGB: Math.round((os.totalmem() / 1024 ** 3) * 10) / 10,
     gpu,
     ...py,
+    localClient: isLocalClient(req),
     remoteEnabled: ALLOW_REMOTE,
     ...remoteUrls(),
   });
@@ -853,6 +857,7 @@ app.post('/api/convert', async (req, res) => {
     }
     const effects = [...new Set(rawEffects)];
     const { effectStrengths, effectRegion } = parseFxOptions(body, effects);
+    const motionStrength = parseMotionStrength(body.motionStrength);
     const hasVideoFx = motion !== 'none' || effects.length > 0;
 
     const color = parseColor(body.color);
@@ -891,7 +896,7 @@ app.post('/api/convert', async (req, res) => {
       const fx = path.join(TEMP_DIR, `${crypto.randomUUID()}_fx.mp4`);
       tempFiles.push(fx);
       await python(MOTION_SCRIPT, ['apply-video', '--input', source, '--output', fx,
-        '--params', JSON.stringify({ motion, effects, intensity, effectStrengths, effectRegion })], '영상 연출 실패');
+        '--params', JSON.stringify({ motion, motionStrength, effects, intensity, effectStrengths, effectRegion })], '영상 연출 실패');
       removeFiles([source]); // 이미 소비한 입력 중간 파일 즉시 정리
       job = { ...job, input: fx, prepared: true };
     }
@@ -918,6 +923,7 @@ app.post('/api/convert', async (req, res) => {
       watermarkCount,
       boomerang,
       motion,
+      motionStrength,
       effects,
       intensity,
       effectStrengths,
@@ -999,6 +1005,7 @@ app.post('/api/motion', async (req, res) => {
     const duration = Math.round(clamp(num(body.duration, 4), 2, 6) * 10) / 10;
     const uniqueEffects = [...new Set(effects)];
     const { effectStrengths, effectRegion } = parseFxOptions(body, uniqueEffects);
+    const motionStrength = parseMotionStrength(body.motionStrength);
     const { targetMB, settings: requested } = gifOptions(body);
 
     // PNG 헤더(IHDR)에서 원본 크기를 읽어 크롭을 보정
@@ -1016,7 +1023,7 @@ app.post('/api/motion', async (req, res) => {
     const fps = format === 'mp4' ? Math.max(MP4_FPS, requested.fps) : requested.fps;
     const rendered = path.join(TEMP_DIR, `${crypto.randomUUID()}_motion.mp4`);
     tempFiles.push(rendered);
-    const params = { crop, width, height, fps, duration, motion, effects: uniqueEffects, intensity, effectStrengths, effectRegion, color };
+    const params = { crop, width, height, fps, duration, motion, motionStrength, effects: uniqueEffects, intensity, effectStrengths, effectRegion, color };
     const overlay = await renderOverlay(overlayOptions, width, height, tempFiles);
     await python(MOTION_SCRIPT, ['render', '--input', input, '--output', rendered,
       '--params', JSON.stringify(params), ...(format === 'gif' ? ['--lossless'] : []),
@@ -1032,6 +1039,7 @@ app.post('/api/motion', async (req, res) => {
       height,
       duration,
       motion,
+      motionStrength,
       effects: params.effects,
       intensity,
       effectStrengths,
@@ -1202,6 +1210,16 @@ function sendOutput(req, res, download) {
 }
 app.get('/api/output/:filename', (req, res) => sendOutput(req, res, false));
 app.get('/api/download/:filename', (req, res) => sendOutput(req, res, true));
+
+// 앱 창에서 일반 웹 브라우저로도 열 수 있게 (PC 화면에 창이 뜨므로 로컬 접속 전용)
+app.post('/api/open-browser', (req, res) => {
+  if (!isLocalClient(req)) return res.status(403).json({ error: '브라우저 열기는 PC 에서 직접 접속했을 때만 가능합니다.' });
+  if (process.platform !== 'win32') return res.status(400).json({ error: 'Windows 에서만 지원합니다.' });
+  openDefaultBrowser((err) => {
+    if (err) return res.status(500).json({ error: '웹 브라우저를 열 수 없습니다.' });
+    res.json({ ok: true });
+  });
+});
 
 app.post('/api/open-output', (req, res) => {
   if (process.platform !== 'win32') return res.status(400).json({ error: 'Windows 에서만 지원합니다.' });
@@ -1481,16 +1499,73 @@ app.use((err, req, res, next) => {
   res.status(status).json({ error: err.message || '요청 처리 중 오류가 발생했습니다.' });
 });
 
-function openBrowser() {
+// 분리 프로세스로 실행. done 은 실행 성공(null) 또는 실패(Error)를 한 번 알림
+function launch(command, args, done = () => {}) {
+  let settled = false;
+  const finish = (err) => {
+    if (settled) return;
+    settled = true;
+    if (err) console.error(`실행 실패: ${err.message}`);
+    done(err);
+  };
+  try {
+    const child = spawn(command, args, { detached: true, stdio: 'ignore' });
+    child.once('error', finish);
+    child.once('exit', (code) => {
+      if (code && code !== 0) finish(new Error(`종료 코드 ${code}`));
+      else finish(null);
+    });
+    child.once('spawn', () => {
+      // 초기 즉시 오류(300ms 이내 비정상 종료)가 없으면 성공 처리
+      setTimeout(() => finish(null), 300).unref();
+    });
+    child.unref();
+  } catch (err) {
+    finish(err);
+  }
+}
+
+// 일반 기본 웹 브라우저로 열기 (cmd /c start 의 실제 종료 코드 확인)
+function openDefaultBrowser(done = () => {}) {
+  execFile('cmd', ['/c', 'start', '', `http://localhost:${PORT}`], { windowsHide: true, timeout: 10000 }, (err) => {
+    if (err) console.error(`브라우저 열기 실패: ${err.message}`);
+    done(err || null);
+  });
+}
+
+// 앱 창 모드를 지원하는 Edge → Chrome 순으로 실행 파일을 찾음
+function findAppBrowser() {
+  const roots = [process.env.ProgramFiles, process.env['ProgramFiles(x86)'], process.env.LOCALAPPDATA].filter(Boolean);
+  for (const relative of [['Microsoft', 'Edge', 'Application', 'msedge.exe'], ['Google', 'Chrome', 'Application', 'chrome.exe']]) {
+    const found = roots.map((root) => path.join(root, ...relative)).find((file) => fs.existsSync(file));
+    if (found) return found;
+  }
+  return null;
+}
+
+// 주소창·탭이 없는 전용 창으로 열기. Edge/Chrome 이 없거나 실행에 실패하면 일반 브라우저
+function openAppWindow() {
   if (process.env.OPEN_BROWSER !== '1' || process.platform !== 'win32') return;
-  spawn('cmd', ['/c', 'start', '', `http://localhost:${PORT}`], { detached: true, stdio: 'ignore' }).unref();
+  const exe = findAppBrowser();
+  if (!exe) return openDefaultBrowser();
+  launch(exe, [`--app=http://localhost:${PORT}`, '--window-size=1360,900'], (err) => { if (err) openDefaultBrowser(); });
+}
+
+// 서버 콘솔에서 Enter 를 누르면 일반 브라우저로 열기
+function listenForEnter() {
+  if (!process.stdin.isTTY || process.platform !== 'win32') return false;
+  process.stdin.on('data', (data) => {
+    if (/[\r\n]/.test(String(data))) openDefaultBrowser();
+  });
+  process.stdin.on('error', () => { /* 콘솔이 닫히는 경우는 무시 */ });
+  return true;
 }
 
 function checkExistingAppAndOpen() {
   fetch(`http://127.0.0.1:${PORT}/api/health`)
     .then((r) => (r.ok ? r.json() : null))
     .then((data) => {
-      if (data?.app === 'novelpia-gif-maker') openBrowser();
+      if (data?.app === 'novelpia-gif-maker') openAppWindow();
     })
     .catch(() => {});
 }
@@ -1515,6 +1590,8 @@ app.listen(PORT, HOST, (err) => {
     console.log('  ※ 비밀번호가 없습니다. 공용 와이파이에서는 원격 모드를 켜지 마세요.');
     console.log('=====================================\n');
   }
-  console.log('종료하려면 이 창을 닫거나 Ctrl+C 를 누르세요.');
-  openBrowser();
+  console.log(listenForEnter()
+    ? '엔터(Enter)를 누르면 웹 브라우저로 엽니다. 종료하려면 창을 닫거나 Ctrl+C 를 누르세요.'
+    : '종료하려면 이 창을 닫거나 Ctrl+C 를 누르세요.');
+  openAppWindow();
 });

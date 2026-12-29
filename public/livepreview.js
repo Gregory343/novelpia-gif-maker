@@ -19,6 +19,7 @@ $('genrePresets').addEventListener('click', (e) => {
   if (!genre) return;
   $('motionType').value = genre.motion;
   $('intensity').value = genre.intensity;
+  $('motionStrength').value = 1;
   setEffectSelection($('effects'), genre.effects, genre.strengths);
   updateMotionCompat();
 });
@@ -36,6 +37,7 @@ function updateVideoFx() {
 }
 function setVideoFx({ motion, effects, intensity, strengths }) {
   $('videoMotion').value = motion;
+  $('videoMotionStrength').value = 1;
   $('videoIntensity').value = intensity;
   setEffectSelection($('videoEffects'), effects, strengths);
   // change 이벤트를 보내 배지와 미리보기를 함께 갱신
@@ -72,6 +74,8 @@ $('videoFxReset').addEventListener('click', (e) => {
     zoomin: 1.12, zoomout: 1.12, breath: 1.06, pan: 1.12, float: 1.07,
     tilt: 1.12, orbit: 1.12, sway: 1.08, shake: 1.08, heartbeat: 1.08,
   };
+  // motion.py 처럼 줌 여유를 강도에 비례해 늘림
+  const zoomFor = (motion, strength) => 1 + ((ZOOM[motion] || 1) - 1) * strength;
   const AMOUNT = { low: 0.5, medium: 1, high: 1.8 };
   let running = false;
   let endPreview = null; // 끝 이미지 (선택)
@@ -475,33 +479,38 @@ $('videoFxReset').addEventListener('click', (e) => {
       bg.rotate((-angle * Math.PI) / 180);
       bg.translate(-W / 2, -H / 2);
     }
-    bg.drawImage(image, area.x + (area.w - w) * (0.5 + pan * 0.5), area.y + (area.h - h) * (0.5 + tilt * 0.5), w, h, 0, 0, W, H);
+    const x = area.x + (area.w - w) * (0.5 + pan * 0.5);
+    const y = area.y + (area.h - h) * (0.5 + tilt * 0.5);
+    // 회전할 때는 모서리가 비지 않도록 화면 바깥쪽까지 함께 그림
+    const m = angle ? 0.1 : 0;
+    bg.drawImage(image, x - w * m, y - h * m, w * (1 + 2 * m), h * (1 + 2 * m), -W * m, -H * m, W * (1 + 2 * m), H * (1 + 2 * m));
     bg.restore();
   }
 
   function drawCamera(image, area, p, alpha) {
     const motion = $('motionType').value;
-    const zoom = ZOOM[motion] || 1;
+    const k = Number($('motionStrength').value);
+    const zoom = zoomFor(motion, k);
     if (motion === 'breath') return drawView(image, area, 1 + ((zoom - 1) * (1 - Math.cos(TAU * p))) / 2, 0, 0, alpha);
     if (motion === 'pan') return drawView(image, area, zoom, Math.sin(TAU * p), 0, alpha);
     if (motion === 'float') return drawView(image, area, zoom, 0.45 * Math.sin(TAU * p), 0.8 * Math.cos(TAU * p), alpha);
     if (motion === 'tilt') return drawView(image, area, zoom, 0, Math.sin(TAU * p), alpha);
     if (motion === 'orbit') return drawView(image, area, zoom, 0.75 * Math.sin(TAU * p), 0.75 * Math.cos(TAU * p), alpha);
-    if (motion === 'sway') return drawView(image, area, zoom, 0.25 * Math.sin(TAU * p), 0, alpha, 1.8 * Math.sin(TAU * p));
+    if (motion === 'sway') return drawView(image, area, zoom, 0.25 * Math.sin(TAU * p), 0, alpha, 1.8 * k * Math.sin(TAU * p));
     if (motion === 'shake') {
       const px = 0.35 * Math.sin(5 * TAU * p) + 0.25 * Math.sin(11 * TAU * p) + 0.15 * Math.cos(17 * TAU * p);
       const py = 0.35 * Math.cos(7 * TAU * p) + 0.25 * Math.sin(13 * TAU * p) + 0.15 * Math.sin(19 * TAU * p);
-      return drawView(image, area, zoom, px, py, alpha, 0.7 * Math.sin(9 * TAU * p));
+      return drawView(image, area, zoom, px, py, alpha, 0.7 * k * Math.sin(9 * TAU * p));
     }
     if (motion === 'heartbeat') {
       const q = p % 1;
       const pulse = Math.exp(-(((q - 0.18) / 0.045) ** 2)) + 0.75 * Math.exp(-(((q - 0.34) / 0.055) ** 2));
-      return drawView(image, area, 1 + 0.08 * pulse, 0, 0, alpha);
+      return drawView(image, area, 1 + (zoom - 1) * pulse, 0, 0, alpha);
     }
     if (motion === 'zoomin' || motion === 'zoomout') {
       const at = (q) => {
         const progress = (q + 0.25) / 1.25;
-        return 1 + 0.12 * (motion === 'zoomout' ? 1 - progress : progress);
+        return 1 + (zoom - 1) * (motion === 'zoomout' ? 1 - progress : progress);
       };
       drawView(image, area, at(p), 0, 0, alpha);
       if (p > 0.75) drawView(image, area, at(p - 1), 0, 0, alpha * ((p - 0.75) / 0.25));
@@ -552,8 +561,8 @@ $('videoFxReset').addEventListener('click', (e) => {
 
   // ---------- 영상 탭 미리보기: 효과를 고르거나 카메라 모션을 켠 동안만 동작 ----------
   // 카메라 모션 → 영상 요소의 CSS 변형. 크롭 상자는 고정하고 그 안의 화면이 완성본처럼 움직임 (motion.py VideoCamera)
-  function videoPose(motion, p) {
-    const zoom = ZOOM[motion] || 1;
+  function videoPose(motion, p, k) {
+    const zoom = zoomFor(motion, k);
     const pose = { zoom, pan: 0, tilt: 0, angle: 0 };
     const sin = (n) => Math.sin(n * TAU * p);
     const cos = (n) => Math.cos(n * TAU * p);
@@ -562,27 +571,27 @@ $('videoFxReset').addEventListener('click', (e) => {
     else if (motion === 'float') Object.assign(pose, { pan: 0.45 * sin(1), tilt: 0.8 * cos(1) });
     else if (motion === 'tilt') pose.tilt = sin(1);
     else if (motion === 'orbit') Object.assign(pose, { pan: 0.75 * sin(1), tilt: 0.75 * cos(1) });
-    else if (motion === 'sway') Object.assign(pose, { pan: 0.25 * sin(1), angle: 1.8 * sin(1) });
+    else if (motion === 'sway') Object.assign(pose, { pan: 0.25 * sin(1), angle: 1.8 * k * sin(1) });
     else if (motion === 'shake') {
       pose.pan = 0.35 * sin(5) + 0.25 * sin(11) + 0.15 * cos(17);
       pose.tilt = 0.35 * cos(7) + 0.25 * sin(13) + 0.15 * sin(19);
-      pose.angle = 0.7 * sin(9);
+      pose.angle = 0.7 * k * sin(9);
     } else if (motion === 'heartbeat') {
-      pose.zoom = 1 + 0.08 * (Math.exp(-(((p - 0.18) / 0.045) ** 2)) + 0.75 * Math.exp(-(((p - 0.34) / 0.055) ** 2)));
+      pose.zoom = 1 + (zoom - 1) * (Math.exp(-(((p - 0.18) / 0.045) ** 2)) + 0.75 * Math.exp(-(((p - 0.34) / 0.055) ** 2)));
     } else if (motion === 'zoomin' || motion === 'zoomout') {
       const rise = p < 0.75 ? p / 0.75 : (1 - p) / 0.25;
       const progress = (1 - Math.cos(Math.PI * rise)) / 2;
-      pose.zoom = 1 + 0.12 * (motion === 'zoomout' ? 1 - progress : progress);
+      pose.zoom = 1 + (zoom - 1) * (motion === 'zoomout' ? 1 - progress : progress);
     }
     return pose;
   }
 
-  function moveVideo(motion, p) {
+  function moveVideo(motion, p, strength) {
     if (motion === 'none' || stage.classList.contains('dragging')) {
       video.style.transform = '';
       return;
     }
-    const { zoom, pan, tilt, angle } = videoPose(motion, p);
+    const { zoom, pan, tilt, angle } = videoPose(motion, p, strength);
     const scale = stage.clientWidth / meta.width;
     const w = crop.w * scale;
     const h = crop.h * scale;
@@ -604,7 +613,7 @@ $('videoFxReset').addEventListener('click', (e) => {
     if ($('videoTab').hidden || !meta) return;
     const fx = videoFxValues();
     const seconds = Math.max(0.1, end - start);
-    moveVideo(fx.motion, ((now / 1000) % seconds) / seconds);
+    moveVideo(fx.motion, ((now / 1000) % seconds) / seconds, fx.motionStrength);
     paintEffects(videoCtx, fx, seconds, now, videoSlice);
   }
   function syncVideoPreview() {
@@ -655,6 +664,7 @@ $('videoFxReset').addEventListener('click', (e) => {
   $('genrePresets')?.addEventListener('click', (e) => {
     if (e.target.closest('button[data-genre]')) autoStartPreview();
   });
+  $('motionStrength').addEventListener('input', autoStartPreview);
   for (const id of ['motionType', 'intensity', 'transition', 'durationRange', 'durationNum']) {
     $(id)?.addEventListener('change', autoStartPreview);
   }

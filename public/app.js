@@ -512,7 +512,20 @@ function describeSize(v, value, box, media) {
 
 const HIGH_FPS_NOTE = '높은 FPS는 부드럽지만 GIF 용량이 크게 늘어납니다. 5MB 이하 자동 맞춤은 색상을 먼저 낮추고, 그래도 크면 FPS를 단계적으로 낮춥니다.';
 
+// 카메라 모션 강도 슬라이더: 모션이 '없음'이면 잠그고, 현재 값을 1.0x 형식으로 표시
+function syncMotionStrength(selectId, rangeId) {
+  const range = $(rangeId);
+  range.disabled = $(selectId).value === 'none';
+  document.querySelector(`output[for="${rangeId}"]`).textContent = `${Number(range.value).toFixed(1)}x`;
+}
+for (const [selectId, rangeId] of [['videoMotion', 'videoMotionStrength'], ['motionType', 'motionStrength']]) {
+  for (const [id, type] of [[selectId, 'change'], [rangeId, 'input']]) {
+    $(id).addEventListener(type, () => syncMotionStrength(selectId, rangeId));
+  }
+}
+
 function updateCompat() {
+  syncMotionStrength('videoMotion', 'videoMotionStrength');
   const sizeNote = newVerdict();
   const width = describeSize(sizeNote, $('size').value, crop, meta);
   const mode = $('wmMode').disabled ? 'none' : $('wmMode').value;
@@ -555,6 +568,7 @@ fetch('/api/health')
     system = data;
     $('systemInfo').textContent = describeSystem();
     if (data.remoteEnabled === true) showRemoteInfo(data);
+    $('openBrowserBtn').hidden = data.localClient !== true;
     if (data.lamaAvailable === false) {
       const option = $('wmMode').querySelector('option[value="lama"]');
       option.disabled = true;
@@ -721,6 +735,7 @@ $('setEndBtn').addEventListener('click', () => meta && setEnd(video.currentTime)
 // ---------- 영상 연출 (모션 · 이펙트) ----------
 const videoFxValues = () => ({
   motion: $('videoMotion').value,
+  motionStrength: Number($('videoMotionStrength').value),
   effects: checkedEffects($('videoEffects')),
   intensity: $('videoIntensity').value,
   effectStrengths: effectStrengthValues($('videoEffects')),
@@ -821,7 +836,7 @@ function showResult(data, beforeDataUrl) {
     ['구간', `${data.startTime.toFixed(2)} ~ ${data.endTime.toFixed(2)}초`],
     ['설정', `${s.fps}FPS · ${s.colors}색 · 디더링 ${s.dither}`],
     ['루프', data.boomerang ? '왕복(부메랑) 루프' : '일반 반복'],
-    ...(data.motion !== 'none' ? [['모션', MOTION_LABELS[data.motion]]] : []),
+    ...(data.motion !== 'none' ? [['모션', motionSummary(data)]] : []),
     ...(data.effects.length ? [['효과', effectSummary(data)]] : []),
     ['자동 압축', compressionText(data)],
     ['워터마크', data.watermarkCount
@@ -848,3 +863,16 @@ async function openOutputFolder(status) {
   }
 }
 $('openFolderBtn').addEventListener('click', () => openOutputFolder($('convertStatus')));
+
+$('openBrowserBtn').addEventListener('click', async () => {
+  const button = $('openBrowserBtn');
+  button.disabled = true;
+  try {
+    const res = await fetch('/api/open-browser', { method: 'POST' });
+    if (!res.ok) throw new Error((await res.json()).error);
+  } catch (err) {
+    showUpdateStatus(`⚠ ${err.message}`); // studio.js
+  } finally {
+    button.disabled = false;
+  }
+});

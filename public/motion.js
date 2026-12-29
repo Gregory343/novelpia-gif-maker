@@ -141,7 +141,13 @@ const imageRegion = createFxRegion({
 });
 const duration = () => Number($('durationNum').value);
 
+// 결과 화면의 모션 이름: 강도를 바꿨으면 배율을 함께 표시
+const motionSummary = ({ motion, motionStrength = 1 }) => (motion === 'none' || motionStrength === 1
+  ? MOTION_LABELS[motion]
+  : `${MOTION_LABELS[motion]} ${motionStrength.toFixed(1)}x`);
+
 function updateMotionCompat() {
+  syncMotionStrength('motionType', 'motionStrength');
   const gif = $('motionFormat').value === 'gif';
   const targetMB = Number($('motionTargetMB').value);
   $('motionTargetMB').disabled = !gif;
@@ -210,6 +216,7 @@ $('motionBtn').addEventListener('click', async () => {
         transition: $('transition').value,
         duration: duration(),
         motion: $('motionType').value,
+        motionStrength: Number($('motionStrength').value),
         effects: selectedEffects(),
         intensity: $('intensity').value,
         effectStrengths: effectStrengthValues($('effects')),
@@ -241,7 +248,7 @@ function showMotionResult(data) {
     ['용량', formatBytes(data.bytes)],
     ['해상도', `${data.width}×${data.height}`],
     ['길이', `${data.duration}초 (무한 반복용)`],
-    ['모션', MOTION_LABELS[data.motion]],
+    ['모션', motionSummary(data)],
     ...(data.transition ? [['전환', `시작 ↔ 끝 · ${TRANSITION_LABELS[data.transition]}`]] : []),
     ['효과', effectSummary(data)],
     ['설정', isVideo ? `MP4 · ${data.fps}FPS` : `${data.settings.fps}FPS · ${data.settings.colors}색 · 디더링 ${data.settings.dither}`],

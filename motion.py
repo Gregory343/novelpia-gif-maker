@@ -8,7 +8,8 @@ python motion.py apply-video --input in.mp4 --output out.mp4 --params '{"motion"
 
 render 의 params: crop{x,y,w,h}, width, height, fps, duration, motion, effects[], intensity,
                   color{brightness,contrast,saturation,sharpen} (선택)
-공통 선택 params: effectStrengths{효과:0.2~2.0}, effectRegion{x,y,w,h: 출력 대비 0~1} (apply-video 에도 적용)
+공통 선택 params: motionStrength 0.2~2.0 (카메라 움직임 폭, 기본 1),
+                  effectStrengths{효과:0.2~2.0}, effectRegion{x,y,w,h: 출력 대비 0~1} (apply-video 에도 적용)
 끝 이미지를 주면 시작 → 끝 → 시작으로 전환합니다 (끝 이미지는 출력 비율로 중앙 크롭).
 모든 움직임은 진행률 p(0~1)의 주기 함수라서 마지막 프레임이 첫 프레임으로 자연스럽게 이어집니다.
 """
@@ -38,6 +39,14 @@ MOTIONS = ["none", "zoomin", "zoomout", "breath", "pan", "float", "tilt", "orbit
 EFFECTS = ["sparkle", "snow", "petals", "embers", "sweep", "rain", "lightning", "mist", "aura", "glow", "bokeh", "droplets",
            "fireflies", "feathers", "leaves", "starlight", "lensflare", "slash", "blood", "glitch"]
 STRENGTH_MIN, STRENGTH_MAX = 0.2, 2.0
+# 모션별 (강도 1.0 의 기본 줌 여유, 최대 상하좌우 이동(-1~1), 최대 회전각(도))
+MOTION_LIMITS = {
+    "zoomin": (ZOOM, 0.0, 0.0), "zoomout": (ZOOM, 0.0, 0.0), "breath": (BREATH, 0.0, 0.0),
+    "pan": (PAN_ZOOM - 1, 1.0, 0.0), "float": (FLOAT_ZOOM - 1, 0.8, 0.0),
+    "tilt": (PAN_ZOOM - 1, 1.0, 0.0), "orbit": (PAN_ZOOM - 1, 0.75, 0.0),
+    "sway": (SWAY_ZOOM - 1, 0.25, 1.8), "shake": (SWAY_ZOOM - 1, 0.75, 0.7),
+    "heartbeat": (HEART_ZOOM, 0.0, 0.0),
+}
 TRANSITIONS = ["crossfade", "dissolve_hold"]
 LOSSLESS_CODEC = ["-c:v", "libx264rgb", "-preset", "ultrafast", "-crf", "0", "-pix_fmt", "bgr24"]
 
@@ -98,17 +107,34 @@ def adjust_color(image, color):
 
 
 # ---------- 카메라 ----------
+def clean_motion_strength(value):
+    """카메라 모션 강도 0.2~2.0 (없거나 잘못된 값은 1.0)."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        return 1.0
+    return min(STRENGTH_MAX, max(STRENGTH_MIN, float(value)))
+
+
+def motion_max_zoom(motion, strength, width, height):
+    """이 모션에 필요한 줌. 기본 여유(1 + 여유×강도)를 두되, 회전·이동해도 바깥이 보이지 않는 값 이상으로 잡음."""
+    if motion not in MOTION_LIMITS:
+        return 1.0
+    margin, shift, angle = MOTION_LIMITS[motion]
+    zoom = 1 + margin * strength
+    if angle:
+        rad = math.radians(angle * strength)
+        ratio = max(width / height, height / width)
+        cover = math.cos(rad) + ratio * math.sin(rad)  # 회전한 화면이 차지하는 폭 배율
+        zoom = max(zoom, (cover - shift) / (1 - shift))
+    return zoom
+
+
 class Camera:
     """크롭 영역 안에서만 움직이는 가상 카메라 (바깥 픽셀이 보이지 않음)."""
 
-    def __init__(self, image, crop, width, height, motion, color=None):
+    def __init__(self, image, crop, width, height, motion, color=None, strength=1.0):
         self.width, self.height, self.motion = width, height, motion
-        self.max_zoom = {
-            "zoomin": 1 + ZOOM, "zoomout": 1 + ZOOM, "breath": 1 + BREATH,
-            "pan": PAN_ZOOM, "float": FLOAT_ZOOM,
-            "tilt": PAN_ZOOM, "orbit": PAN_ZOOM,
-            "sway": SWAY_ZOOM, "shake": SWAY_ZOOM, "heartbeat": 1 + HEART_ZOOM,
-        }.get(motion, 1.0)
+        self.strength = strength
+        self.max_zoom = motion_max_zoom(motion, strength, width, height)
         x, y, w, h = (int(round(crop[key])) for key in ("x", "y", "w", "h"))
         region = image.crop((x, y, x + w, y + h))
         # 원본 해상도에서 한 번에 고품질 축소/확대 (가장 크게 확대할 때 필요한 크기)
@@ -139,26 +165,26 @@ class Camera:
 
     def frame(self, p):
         if self.motion == "breath":
-            return self.view(1 + BREATH * (1 - math.cos(TAU * p)) / 2)
+            return self.view(1 + BREATH * self.strength * (1 - math.cos(TAU * p)) / 2)
         if self.motion == "pan":
-            return self.view(PAN_ZOOM, math.sin(TAU * p))
+            return self.view(self.max_zoom, math.sin(TAU * p))
         if self.motion == "float":  # 작은 타원을 그리며 떠다님 (상하가 더 크게)
-            return self.view(FLOAT_ZOOM, 0.45 * math.sin(TAU * p), 0.8 * math.cos(TAU * p))
+            return self.view(self.max_zoom, 0.45 * math.sin(TAU * p), 0.8 * math.cos(TAU * p))
         if self.motion == "tilt":  # 세로 표지 상하 훑어보기
-            return self.view(PAN_ZOOM, 0.0, math.sin(TAU * p))
+            return self.view(self.max_zoom, 0.0, math.sin(TAU * p))
         if self.motion == "orbit":  # 원형 궤도로 입체 패닝
-            return self.view(PAN_ZOOM, 0.75 * math.sin(TAU * p), 0.75 * math.cos(TAU * p))
+            return self.view(self.max_zoom, 0.75 * math.sin(TAU * p), 0.75 * math.cos(TAU * p))
         if self.motion == "sway":  # 미세 기울기 회전 + 부드러운 흔들림
-            return self.view(SWAY_ZOOM, 0.25 * math.sin(TAU * p), 0.0, 1.8 * math.sin(TAU * p))
+            return self.view(self.max_zoom, 0.25 * math.sin(TAU * p), 0.0, 1.8 * self.strength * math.sin(TAU * p))
         if self.motion == "shake":  # 액션·각성용 주기적 임팩트 진동
             px = 0.35 * math.sin(5 * TAU * p) + 0.25 * math.sin(11 * TAU * p) + 0.15 * math.cos(17 * TAU * p)
             py = 0.35 * math.cos(7 * TAU * p) + 0.25 * math.sin(13 * TAU * p) + 0.15 * math.sin(19 * TAU * p)
             ang = 0.7 * math.sin(9 * TAU * p)
-            return self.view(SWAY_ZOOM, px, py, ang)
+            return self.view(self.max_zoom, px, py, ang * self.strength)
         if self.motion == "heartbeat":  # 두근거리는 더블 펄스 줌
             q = p % 1.0
             pulse = math.exp(-((q - 0.18) / 0.045) ** 2) + 0.75 * math.exp(-((q - 0.34) / 0.055) ** 2)
-            return self.view(1 + HEART_ZOOM * pulse)
+            return self.view(1 + HEART_ZOOM * self.strength * pulse)
         if self.motion in ("zoomin", "zoomout"):
             frame = self.view(self._zoom(p))
             if p > 1 - FADE:  # 끝부분을 시작 직전 화면과 디졸브해 루프를 연결
@@ -172,14 +198,16 @@ class Camera:
         progress = (p + FADE) / (1 + FADE)  # p 는 -FADE ~ 1
         if self.motion == "zoomout":
             progress = 1 - progress
-        return 1 + ZOOM * progress
+        return 1 + ZOOM * self.strength * progress
 
 
 class VideoCamera(Camera):
     """영상 탭용 카메라: 출력 크기의 프레임 한 장마다 같은 주기 함수의 zoom/pan/tilt/angle 을 적용."""
 
-    def __init__(self, width, height, motion):
+    def __init__(self, width, height, motion, strength=1.0):
         self.width, self.height, self.motion = width, height, motion
+        self.strength = strength
+        self.max_zoom = motion_max_zoom(motion, strength, width, height)
         self.source = None
 
     def apply(self, image, p):
@@ -192,7 +220,7 @@ class VideoCamera(Camera):
             progress = (1 - math.cos(math.pi * rise)) / 2
             if self.motion == "zoomout":
                 progress = 1 - progress
-            return self.view(1 + ZOOM * progress)
+            return self.view(1 + ZOOM * self.strength * progress)
         return self.frame(p)
 
 
@@ -1017,15 +1045,16 @@ def render(args):
     if motion not in MOTIONS or intensity not in INTENSITY or any(e not in EFFECTS for e in effects):
         raise ValueError("알 수 없는 모션/효과 설정입니다.")
     total = max(1, round(fps * duration))
+    strength = clean_motion_strength(params.get("motionStrength"))
 
     Image.MAX_IMAGE_PIXELS = MAX_PIXELS
     with Image.open(args.input) as opened:
-        camera = Camera(opened.convert("RGB"), params["crop"], width, height, motion, params.get("color"))
+        camera = Camera(opened.convert("RGB"), params["crop"], width, height, motion, params.get("color"), strength)
     end_camera = None
     if args.end_input:  # 끝 이미지에도 같은 카메라 모션 적용
         with Image.open(args.end_input) as opened:
             end_camera = Camera(opened.convert("RGB"), cover_crop(*opened.size), width, height, motion,
-                                params.get("color"))
+                                params.get("color"), strength)
     layers = Effects(effects, intensity, width, height, duration,
                      params.get("effectStrengths"), params.get("effectRegion"))
     overlay = load_overlay(args.overlay, width, height) if args.overlay else None
@@ -1097,7 +1126,7 @@ def apply_video(args):
     if not total or not fps > 0:
         raise ValueError("입력 영상에서 프레임이나 FPS 를 읽지 못했습니다.")
 
-    camera = VideoCamera(width, height, motion)
+    camera = VideoCamera(width, height, motion, clean_motion_strength(params.get("motionStrength")))
     layers = Effects(effects, intensity, width, height, total / fps,
                      params.get("effectStrengths"), params.get("effectRegion"))
     capture = cv2.VideoCapture(args.input)

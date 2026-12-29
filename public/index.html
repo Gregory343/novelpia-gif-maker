@@ -13,6 +13,7 @@
     <div class="version-area">
       <span id="versionBadge" class="version-badge" hidden></span>
       <button id="updateCheckBtn" type="button">업데이트 확인</button>
+      <button id="openBrowserBtn" type="button" title="지금 화면을 일반 웹 브라우저로 엽니다" hidden>🌐 브라우저로 열기</button>
       <span id="updateStatus" role="status"></span>
     </div>
     <span>AI 영상 · 이미지 → 움직이는 표지</span>
@@ -209,6 +210,9 @@
               <option value="heartbeat">💓 심장 박동 줌 (두근거림)</option>
             </select>
           </label>
+          <label class="motion-strength">카메라 모션 강도 <output for="videoMotionStrength">1.0x</output>
+            <span class="row"><input id="videoMotionStrength" type="range" min="0.2" max="2.0" step="0.1" value="1.0"></span>
+          </label>
           <fieldset id="videoEffects">
             <legend>파티클 / 이펙트 (여러 개 선택 가능)</legend>
             <label class="check"><input type="checkbox" value="sparkle"> ✨ 반짝이 스파클</label>
@@ -232,7 +236,7 @@
             <label class="check"><input type="checkbox" value="blood"> 🩸 붉은 안개 · 혈기</label>
             <label class="check"><input type="checkbox" value="glitch"> 📺 글리치 · 시공간 왜곡</label>
           </fieldset>
-          <label>효과 강도
+          <label>전체 효과 강도
             <select id="videoIntensity">
               <option value="low">약함</option>
               <option value="medium" selected>보통</option>
@@ -255,6 +259,12 @@
               <button type="button" data-preset="romance" aria-pressed="false">🌸 로판 화사하게</button>
               <button type="button" data-preset="dark" aria-pressed="false">⚔️ 다크 판타지</button>
               <button type="button" data-preset="anime" aria-pressed="false">✨ 선명한 애니</button>
+              <button type="button" data-preset="sunset" aria-pressed="false">🌅 노을 · 아련함</button>
+              <button type="button" data-preset="noir" aria-pressed="false">🌙 차가운 밤 · 느와르</button>
+              <button type="button" data-preset="royal" aria-pressed="false">👑 황실 · 골드 럭셔리</button>
+              <button type="button" data-preset="snow" aria-pressed="false">❄️ 설원 · 몽환 파스텔</button>
+              <button type="button" data-preset="battle" aria-pressed="false">🔥 열혈 · 전투 각성</button>
+              <button type="button" data-preset="ink" aria-pressed="false">📜 동양풍 · 고전 수묵</button>
             </div>
             <label>밝기 <output for="brightness"></output>
               <span class="row"><input id="brightness" type="range" min="-0.25" max="0.25" step="0.01" value="0"></span>
@@ -348,8 +358,8 @@
           </div>
           <label>목표 용량 자동 맞춤
             <select id="targetMB">
-              <option value="5" selected>5MB 이하 (노벨피아 규격)</option>
-              <option value="20">20MB 이하</option>
+              <option value="5" selected>5MB 이하 (노벨피아 저화질 규격)</option>
+              <option value="20">20MB 이하 (노벨피아 고화질 규격)</option>
               <option value="0">없음</option>
             </select>
           </label>
@@ -458,6 +468,9 @@
               <option value="heartbeat">💓 심장 박동 줌 (두근거림)</option>
             </select>
           </label>
+          <label class="motion-strength">카메라 모션 강도 <output for="motionStrength">1.0x</output>
+            <span class="row"><input id="motionStrength" type="range" min="0.2" max="2.0" step="0.1" value="1.0"></span>
+          </label>
           <fieldset id="effects">
             <legend>파티클 / 이펙트 (여러 개 선택 가능)</legend>
             <label class="check"><input type="checkbox" value="sparkle"> ✨ 반짝이 스파클</label>
@@ -481,7 +494,7 @@
             <label class="check"><input type="checkbox" value="blood"> 🩸 붉은 안개 · 혈기</label>
             <label class="check"><input type="checkbox" value="glitch"> 📺 글리치 · 시공간 왜곡</label>
           </fieldset>
-          <label>효과 강도
+          <label>전체 효과 강도
             <select id="intensity">
               <option value="low">약함</option>
               <option value="medium" selected>보통</option>
@@ -523,8 +536,8 @@
           </label>
           <label>목표 용량 자동 맞춤 (GIF)
             <select id="motionTargetMB">
-              <option value="5" selected>5MB 이하 (노벨피아 규격)</option>
-              <option value="20">20MB 이하</option>
+              <option value="5" selected>5MB 이하 (노벨피아 저화질 규격)</option>
+              <option value="20">20MB 이하 (노벨피아 고화질 규격)</option>
               <option value="0">없음</option>
             </select>
           </label>

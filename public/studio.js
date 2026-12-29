@@ -4,9 +4,15 @@
 const COLOR_IDS = ['brightness', 'contrast', 'saturation', 'sharpen'];
 const COLOR_PRESETS = {
   original: [0, 1, 1, 0],
-  romance: [0.06, 1.02, 1.18, 0.3],
-  dark: [-0.07, 1.18, 0.82, 0.5],
-  anime: [0.02, 1.12, 1.3, 0.9],
+  romance: [0.08, 1.05, 1.15, 0.2],
+  dark: [-0.08, 1.22, 0.9, 0.35],
+  anime: [0.02, 1.12, 1.25, 0.65],
+  sunset: [0.04, 0.94, 1.18, 0.1],
+  noir: [-0.1, 1.28, 0.72, 0.4],
+  royal: [0.06, 1.16, 1.3, 0.45],
+  snow: [0.12, 0.92, 0.85, 0.15],
+  battle: [-0.02, 1.32, 1.35, 0.85],
+  ink: [0.01, 1.08, 0.65, 0.3],
 };
 
 const colorValues = () => Object.fromEntries(COLOR_IDS.map((id) => [id, Number($(id).value)]));
