@@ -729,7 +729,12 @@ app.use((req, res, next) => {
 });
 
 app.use(express.json({ limit: '100kb' }));
-app.use(express.static(path.join(ROOT, 'public')));
+// 업데이트 후 브라우저가 구버전 화면/스크립트를 캐시에서 꺼내지 않도록 캐시 차단
+app.use(express.static(path.join(ROOT, 'public'), {
+  etag: false,
+  lastModified: false,
+  setHeaders: (res) => { res.setHeader('Cache-Control', 'no-store'); },
+}));
 
 // 변환 중에는 업데이트(재시작)를 막고, 업데이트 중에는 새 변환을 거절
 let activeJobs = 0;
