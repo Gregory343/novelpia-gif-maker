@@ -32,6 +32,21 @@
     <div id="updateNotes" class="update-notes" hidden></div>
   </section>
 
+  <dialog id="updateModal" class="update-modal" aria-labelledby="updateModalTitle">
+    <div class="update-modal-head">
+      <strong id="updateModalTitle"></strong>
+      <button id="updateModalClose" type="button" class="update-close" aria-label="닫기">×</button>
+    </div>
+    <p id="updateModalSub" class="hint"></p>
+    <div id="updateModalNotes" class="update-notes"></div>
+    <p id="updateModalProgress" role="status"></p>
+    <div class="row update-modal-actions">
+      <button id="updateModalApply" type="button" class="primary" hidden>⚡ 지금 자동 업데이트</button>
+      <span id="updateModalLocalOnly" class="hint" hidden>업데이트는 PC에서 직접 실행해 주세요</span>
+      <button id="updateModalLater" type="button">나중에 하기</button>
+    </div>
+  </dialog>
+
   <div id="remoteInfo" class="remote-info" hidden></div>
 
   <nav class="tabs" role="tablist">
@@ -99,7 +114,7 @@
               <canvas class="preview-overlay" width="800" height="1200"></canvas>
               <i data-h="nw"></i><i data-h="ne"></i><i data-h="sw"></i><i data-h="se"></i>
             </div>
-            <div id="videoFxRegionBox" class="box fx-region-box" hidden><span>효과 영역</span><i data-h="nw"></i><i data-h="ne"></i><i data-h="sw"></i><i data-h="se"></i></div>
+            <div id="videoFxRegionBox" class="box fx-region-box" hidden><span>공통 영역</span><i data-h="nw"></i><i data-h="ne"></i><i data-h="sw"></i><i data-h="se"></i></div>
           </div>
         </div>
 
@@ -244,10 +259,10 @@
             </select>
           </label>
           <div class="row fx-region-row">
-            <label class="check"><input id="videoFxRegion" type="checkbox"> 🎯 효과 영역 지정 (특정 영역에만 적용)</label>
+            <label class="check"><input id="videoFxRegion" type="checkbox"> 🎯 공통 기본 영역 (개별 영역 미지정 효과에 적용)</label>
             <button id="videoFxRegionReset" type="button" hidden>영역 초기화</button>
           </div>
-          <p class="hint">최종 강도 = 전체 효과 강도 × 효과별 슬라이더. 영역을 켜면 왼쪽 청록색 상자 안에만 효과가 적용됩니다.</p>
+          <p class="hint">최종 강도 = 전체 효과 강도 × 효과별 슬라이더. 효과의 <b>🎯 영역</b> 버튼을 켜면 그 효과만 노란 상자 안에 적용됩니다. 개별 영역이 없는 효과는 공통 영역(청록색, 끄면 전체)을 따릅니다.</p>
           <p class="hint">왼쪽 미리보기에 카메라 모션 · 이펙트가 실시간으로 표시됩니다 (흉내 낸 화면이라 완성본과 조금 다를 수 있습니다).</p>
         </details>
         <div id="videoToolsSlot" class="column">
@@ -404,7 +419,7 @@
               <canvas class="preview-overlay" width="800" height="1200"></canvas>
               <i data-h="nw"></i><i data-h="ne"></i><i data-h="sw"></i><i data-h="se"></i>
             </div>
-            <div id="imageFxRegionBox" class="box fx-region-box" hidden><span>효과 영역</span><i data-h="nw"></i><i data-h="ne"></i><i data-h="sw"></i><i data-h="se"></i></div>
+            <div id="imageFxRegionBox" class="box fx-region-box" hidden><span>공통 영역</span><i data-h="nw"></i><i data-h="ne"></i><i data-h="sw"></i><i data-h="se"></i></div>
           </div>
         </div>
         <div class="row">
@@ -502,10 +517,10 @@
             </select>
           </label>
           <div class="row fx-region-row">
-            <label class="check"><input id="imageFxRegion" type="checkbox"> 🎯 효과 영역 지정 (특정 영역에만 적용)</label>
+            <label class="check"><input id="imageFxRegion" type="checkbox"> 🎯 공통 기본 영역 (개별 영역 미지정 효과에 적용)</label>
             <button id="imageFxRegionReset" type="button" hidden>영역 초기화</button>
           </div>
-          <p class="hint">최종 강도 = 전체 효과 강도 × 효과별 슬라이더. 영역을 켜면 왼쪽 청록색 상자 안에만 효과가 적용됩니다.</p>
+          <p class="hint">최종 강도 = 전체 효과 강도 × 효과별 슬라이더. 효과의 <b>🎯 영역</b> 버튼을 켜면 그 효과만 노란 상자 안에 적용됩니다. 개별 영역이 없는 효과는 공통 영역(청록색, 끄면 전체)을 따릅니다.</p>
         </div>
       </div>
       <div id="i-style" class="column subpanel" role="tabpanel" hidden>

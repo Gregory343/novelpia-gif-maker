@@ -10,6 +10,7 @@ render 의 params: crop{x,y,w,h}, width, height, fps, duration, motion, effects[
                   color{brightness,contrast,saturation,sharpen} (선택)
 공통 선택 params: motionStrength 0.2~2.0 (카메라 움직임 폭, 기본 1),
                   effectStrengths{효과:0.2~2.0}, effectRegion{x,y,w,h: 출력 대비 0~1} (apply-video 에도 적용)
+                  effectRegions{효과:{x,y,w,h}} 효과별 영역. 지정한 효과는 effectRegion 대신 자기 영역에만 적용
 끝 이미지를 주면 시작 → 끝 → 시작으로 전환합니다 (끝 이미지는 출력 비율로 중앙 크롭).
 모든 움직임은 진행률 p(0~1)의 주기 함수라서 마지막 프레임이 첫 프레임으로 자연스럽게 이어집니다.
 """
@@ -456,14 +457,26 @@ def region_mask(region, width, height):
     return cv2.GaussianBlur(mask, (0, 0), sigma, borderType=cv2.BORDER_REPLICATE)[..., None]
 
 
+def region_masks(regions, names, width, height):
+    """효과별 영역 {이름: {x,y,w,h}} → 선택한 효과의 {이름: 마스크}."""
+    if regions is None:
+        return {}
+    if not isinstance(regions, dict):
+        raise ValueError("효과별 영역 설정이 올바르지 않습니다.")
+    return {name: region_mask(region, width, height)
+            for name, region in regions.items() if name in names and region is not None}
+
+
 class Effects:
-    def __init__(self, names, intensity, width, height, duration, effect_strengths=None, effect_region=None):
+    def __init__(self, names, intensity, width, height, duration, effect_strengths=None, effect_region=None,
+                 effect_regions=None):
         self.width, self.height = width, height
         self.duration = duration
         self.scale = width / 400.0
         self.layers = []
         strengths = clean_strengths(effect_strengths)
-        self.mask = region_mask(effect_region, width, height)
+        self.mask = region_mask(effect_region, width, height)  # 공통 영역
+        self.masks = region_masks(effect_regions, names, width, height)  # 효과별 영역 (한 번만 만들어 재사용)
         # 나열 순서가 합성 순서: 화면 보정 → 안개/빛 → 입자 → 비 → 번개/검기 → 렌즈에 맺힌 물방울 → 글리치. 숫자는 난수 시드
         builders = [("glow", self._glow, 1005), ("mist", self._mist, 1006), ("blood", self._blood, 1017),
                     ("sweep", self._sweep, 1000), ("lensflare", self._lensflare, 1016), ("aura", self._aura, 1007),
@@ -477,17 +490,29 @@ class Effects:
             if name in names:
                 # 최종 강도 = 전체 강도 × 효과별 강도 (각 레이어는 만들 때의 값을 사용)
                 self.strength = INTENSITY[intensity] * strengths.get(name, 1.0)
-                self.layers.append(build(np.random.default_rng(seed)))
+                self.layers.append((name, build(np.random.default_rng(seed))))
 
     def apply(self, frame, p):
         if not self.layers:
             return frame
         canvas = frame.astype(np.float32)
-        base = None if self.mask is None else canvas.copy()
-        for layer in self.layers:
-            layer(canvas, p)
-        if base is not None:  # 지정한 영역에만 효과를 남김
-            canvas = base + (canvas - base) * self.mask
+        if not self.masks:  # 공통 영역만 있으면 모두 합성한 뒤 한 번에 자름
+            base = None if self.mask is None else canvas.copy()
+            for _, layer in self.layers:
+                layer(canvas, p)
+            if base is not None:
+                canvas = base + (canvas - base) * self.mask
+        else:  # 효과마다 자기 영역(없으면 공통 영역, 그것도 없으면 전체)에 합성
+            for name, layer in self.layers:
+                mask = self.masks.get(name, self.mask)
+                if mask is None:
+                    layer(canvas, p)
+                    continue
+                before = canvas.copy()
+                layer(canvas, p)
+                canvas -= before
+                canvas *= mask
+                canvas += before
         return np.clip(canvas + 0.5, 0, 255).astype(np.uint8)
 
     def _count(self, base):
@@ -1056,7 +1081,7 @@ def render(args):
             end_camera = Camera(opened.convert("RGB"), cover_crop(*opened.size), width, height, motion,
                                 params.get("color"), strength)
     layers = Effects(effects, intensity, width, height, duration,
-                     params.get("effectStrengths"), params.get("effectRegion"))
+                     params.get("effectStrengths"), params.get("effectRegion"), params.get("effectRegions"))
     overlay = load_overlay(args.overlay, width, height) if args.overlay else None
 
     if args.lossless:  # GIF 원본용: 색 변환 오차가 없는 무손실 RGB
@@ -1128,7 +1153,7 @@ def apply_video(args):
 
     camera = VideoCamera(width, height, motion, clean_motion_strength(params.get("motionStrength")))
     layers = Effects(effects, intensity, width, height, total / fps,
-                     params.get("effectStrengths"), params.get("effectRegion"))
+                     params.get("effectStrengths"), params.get("effectRegion"), params.get("effectRegions"))
     capture = cv2.VideoCapture(args.input)
 
     def frames():

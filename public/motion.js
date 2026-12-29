@@ -112,6 +112,7 @@ function renderImageCrop() {
   const r = Math.round;
   drawBox($('imageCropBox'), imgCrop, imgMeta);
   imageRegion.render();
+  imageFxRegions.render();
   $('imageCropInfo').textContent = `크롭: X ${r(imgCrop.x)}, Y ${r(imgCrop.y)}, 크기 ${r(imgCrop.w)}×${r(imgCrop.h)}`;
   updateMotionCompat(); // '원본 해상도' 안내는 크롭 크기에 따라 달라짐
 }
@@ -138,6 +139,9 @@ const selectedEffects = () => checkedEffects($('effects'));
 const imageRegion = createFxRegion({
   toggle: $('imageFxRegion'), reset: $('imageFxRegionReset'), box: $('imageFxRegionBox'),
   getCrop: () => imgCrop, view: { media: () => imgMeta, stage: imageStage },
+});
+const imageFxRegions = createEffectRegions({
+  fieldset: $('effects'), getCrop: () => imgCrop, view: { media: () => imgMeta, stage: imageStage },
 });
 const duration = () => Number($('durationNum').value);
 
@@ -188,13 +192,15 @@ const MOTION_LABELS = {
 const TRANSITION_LABELS = { crossfade: '부드러운 페이드', dissolve_hold: '유지 후 전환' };
 const EFFECT_LABELS = { sparkle: '✨ 스파클', snow: '❄️ 눈', petals: '🌸 벚꽃', embers: '🔥 불씨', sweep: '🌟 빛줄기', rain: '🌧️ 비', lightning: '⚡ 번개', mist: '🌫️ 안개', aura: '🔮 마력 오라', glow: '✨ 글로우', bokeh: '🫧 보케', droplets: '💧 물방울', fireflies: '🪲 반딧불이', feathers: '🪶 깃털', leaves: '🍁 단풍·낙엽', starlight: '🌠 유성·별빛', lensflare: '☀️ 햇살·렌즈 플레어', slash: '⚔️ 검기 섬광', blood: '🩸 붉은 안개·혈기', glitch: '📺 글리치' };
 // 결과 화면의 효과 목록: 개별 강도를 바꾼 효과는 배율을, 영역을 지정했으면 그 사실을 함께 표시
-function effectSummary({ effects, effectStrengths = {}, effectRegion }) {
+function effectSummary({ effects, effectStrengths = {}, effectRegion, effectRegions = {} }) {
   if (!effects.length) return '없음';
   const names = effects.map((e) => {
     const amount = effectStrengths[e] ?? 1;
-    return amount === 1 ? EFFECT_LABELS[e] : `${EFFECT_LABELS[e]} ${amount.toFixed(1)}×`;
+    const label = amount === 1 ? EFFECT_LABELS[e] : `${EFFECT_LABELS[e]} ${amount.toFixed(1)}×`;
+    return effectRegions[e] ? `${label} (개별 영역)` : label;
   });
-  return names.join(', ') + (effectRegion ? ' (지정 영역만)' : '');
+  const common = effectRegion && effects.some((e) => !effectRegions[e]);
+  return names.join(', ') + (common ? (Object.keys(effectRegions).length ? ' · 나머지는 공통 영역' : ' (지정 영역만)') : '');
 }
 
 $('motionBtn').addEventListener('click', async () => {
@@ -221,6 +227,7 @@ $('motionBtn').addEventListener('click', async () => {
         intensity: $('intensity').value,
         effectStrengths: effectStrengthValues($('effects')),
         effectRegion: imageRegion.value(),
+        effectRegions: imageFxRegions.value(),
         size: $('motionSize').value,
         format: $('motionFormat').value,
         fps: Number($('motionFps').value),

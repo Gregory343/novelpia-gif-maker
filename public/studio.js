@@ -533,11 +533,24 @@ async function checkUpdate(manual) {
     $('versionBadge').hidden = false;
     if (data.hasUpdate) {
       updateInfo = data;
-      $('updateTitle').textContent = `🆕 새 버전 v${data.latestVersion} 이 나왔습니다! (현재 v${data.currentVersion})`;
+      const titleText = `🆕 새 버전 v${data.latestVersion} 이 나왔습니다! (현재 v${data.currentVersion})`;
+      $('updateTitle').textContent = titleText;
       renderNotes(data.notes);
       $('updateApplyBtn').hidden = !data.canUpdate;
       $('updateLocalOnly').hidden = data.canUpdate;
       $('updateBanner').hidden = false;
+
+      // 처음 시작할 때 최신 버전이 아니면 중앙 알림 팝업으로 바로 안내
+      const modal = $('updateModal');
+      if (modal && !modal.open) {
+        $('updateModalTitle').textContent = `🆕 노벨GIF v${data.latestVersion} 업데이트 안내`;
+        $('updateModalSub').textContent = `현재 설치된 버전은 v${data.currentVersion} 입니다. 버튼 한 번으로 최신 버전으로 업데이트할 수 있어요.`;
+        $('updateModalNotes').replaceChildren(...[...$('updateNotes').childNodes].map((n) => n.cloneNode(true)));
+        $('updateModalApply').hidden = !data.canUpdate;
+        $('updateModalLocalOnly').hidden = data.canUpdate;
+        $('updateModalProgress').textContent = '';
+        modal.showModal();
+      }
       if (manual) showUpdateStatus('');
     } else if (manual) {
       if (data.checked) $('updateBanner').hidden = true; // 이전 알림이 남아 있으면 치움
@@ -577,10 +590,10 @@ $('updateNotesBtn').addEventListener('click', () => {
 
 $('updateCloseBtn').addEventListener('click', () => { $('updateBanner').hidden = true; });
 
-$('updateApplyBtn').addEventListener('click', async () => {
-  const button = $('updateApplyBtn');
-  const progress = $('updateProgress');
+async function runAutoUpdate(button, progress) {
   button.disabled = true;
+  if ($('updateApplyBtn')) $('updateApplyBtn').disabled = true;
+  if ($('updateModalApply')) $('updateModalApply').disabled = true;
   progress.textContent = '⏳ 최신 버전을 내려받아 업데이트 중입니다…';
   try {
     const res = await fetch('/api/update/apply', { method: 'POST' });
@@ -588,7 +601,8 @@ $('updateApplyBtn').addEventListener('click', async () => {
     if (!res.ok) throw new Error(data.error);
     if (!data.restarting) {
       progress.textContent = `✅ 받을 수 있는 새 파일이 아직 없습니다. (현재 v${updateInfo.currentVersion}) 잠시 후 다시 시도해 주세요.`;
-      button.disabled = false;
+      if ($('updateApplyBtn')) $('updateApplyBtn').disabled = false;
+      if ($('updateModalApply')) $('updateModalApply').disabled = false;
       return;
     }
     progress.textContent = '🔄 새 버전으로 재시작 중입니다…';
@@ -596,8 +610,14 @@ $('updateApplyBtn').addEventListener('click', async () => {
     else progress.textContent = '⚠ 업데이트는 끝났지만 서버가 다시 켜지지 않았습니다. 실행하기.bat 을 다시 실행한 뒤 새로고침해 주세요.';
   } catch (err) {
     progress.textContent = `⚠ ${err.message}`;
-    button.disabled = false;
+    if ($('updateApplyBtn')) $('updateApplyBtn').disabled = false;
+    if ($('updateModalApply')) $('updateModalApply').disabled = false;
   }
-});
+}
+
+$('updateApplyBtn').addEventListener('click', () => runAutoUpdate($('updateApplyBtn'), $('updateProgress')));
+$('updateModalApply')?.addEventListener('click', () => runAutoUpdate($('updateModalApply'), $('updateModalProgress')));
+$('updateModalClose')?.addEventListener('click', () => $('updateModal').close());
+$('updateModalLater')?.addEventListener('click', () => $('updateModal').close());
 
 checkUpdate(false);

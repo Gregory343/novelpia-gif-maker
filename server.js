@@ -559,35 +559,47 @@ function outputSize(size, crop) {
 // 카메라 모션 강도 (0.2~2.0, 기본 1.0)
 const parseMotionStrength = (value) => clamp(num(value, 1), STRENGTH_MIN, STRENGTH_MAX);
 
+const invalidOption = (message) => Object.assign(new Error(message), { status: 400 });
+const isObject = (v) => typeof v === 'object' && v !== null && !Array.isArray(v);
+
+// 효과 영역 {x,y,w,h}: 크롭 영역 대비 비율(0~1). 밖으로 나간 부분은 잘라냄. 형식이 잘못되면 400
+function parseEffectRegion(region) {
+  if (!isObject(region) || !['x', 'y', 'w', 'h'].every((k) => Number.isFinite(region[k]))) {
+    throw invalidOption('효과 영역 설정이 올바르지 않습니다.');
+  }
+  const round = (v) => Math.round(clamp(v, 0, 1) * 10000) / 10000;
+  const x = round(region.x);
+  const y = round(region.y);
+  const w = round(round(region.x + region.w) - x);
+  const h = round(round(region.y + region.h) - y);
+  if (w < 0.01 || h < 0.01) throw invalidOption('효과 영역이 크롭 영역 밖이거나 너무 작습니다.');
+  return { x, y, w, h };
+}
+
 // 효과별 강도 · 효과 영역 검사. 형식이 잘못되면 400
 function parseFxOptions(body, effects) {
-  const invalid = (message) => Object.assign(new Error(message), { status: 400 });
-  const isObject = (v) => typeof v === 'object' && v !== null && !Array.isArray(v);
-
   const rawStrengths = body.effectStrengths ?? {};
-  if (!isObject(rawStrengths)) throw invalid('효과별 강도 설정이 올바르지 않습니다.');
+  if (!isObject(rawStrengths)) throw invalidOption('효과별 강도 설정이 올바르지 않습니다.');
   const effectStrengths = {};
   for (const name of effects) {
     const value = rawStrengths[name];
     if (Number.isFinite(value)) effectStrengths[name] = clamp(value, STRENGTH_MIN, STRENGTH_MAX);
   }
 
-  // 크롭 영역 대비 비율(0~1). 밖으로 나간 부분은 잘라냄. null 이면 전체 적용
-  let effectRegion = null;
+  // 공통 영역. null 이면 전체 적용
   const region = body.effectRegion ?? null;
-  if (region !== null) {
-    if (!isObject(region) || !['x', 'y', 'w', 'h'].every((k) => Number.isFinite(region[k]))) {
-      throw invalid('효과 영역 설정이 올바르지 않습니다.');
-    }
-    const round = (v) => Math.round(clamp(v, 0, 1) * 10000) / 10000;
-    const x = round(region.x);
-    const y = round(region.y);
-    const w = round(round(region.x + region.w) - x);
-    const h = round(round(region.y + region.h) - y);
-    if (w < 0.01 || h < 0.01) throw invalid('효과 영역이 크롭 영역 밖이거나 너무 작습니다.');
-    effectRegion = { x, y, w, h };
+  const effectRegion = region === null ? null : parseEffectRegion(region);
+
+  // 효과별 개별 영역. 알 수 없는 효과 이름은 거부하고, 선택하지 않은 효과의 영역은 버림
+  const rawRegions = body.effectRegions ?? {};
+  if (!isObject(rawRegions)) throw invalidOption('효과별 영역 설정이 올바르지 않습니다.');
+  const effectRegions = {};
+  for (const [name, value] of Object.entries(rawRegions)) {
+    if (!EFFECTS.includes(name)) throw invalidOption('효과별 영역 설정이 올바르지 않습니다.');
+    const parsed = parseEffectRegion(value);
+    if (effects.includes(name)) effectRegions[name] = parsed;
   }
-  return { effectStrengths, effectRegion };
+  return { effectStrengths, effectRegion, effectRegions };
 }
 
 // GIF 옵션 (허용 목록 밖의 값은 기본값)
@@ -856,7 +868,7 @@ app.post('/api/convert', async (req, res) => {
       return res.status(400).json({ error: '모션 설정이 올바르지 않습니다.' });
     }
     const effects = [...new Set(rawEffects)];
-    const { effectStrengths, effectRegion } = parseFxOptions(body, effects);
+    const { effectStrengths, effectRegion, effectRegions } = parseFxOptions(body, effects);
     const motionStrength = parseMotionStrength(body.motionStrength);
     const hasVideoFx = motion !== 'none' || effects.length > 0;
 
@@ -896,7 +908,7 @@ app.post('/api/convert', async (req, res) => {
       const fx = path.join(TEMP_DIR, `${crypto.randomUUID()}_fx.mp4`);
       tempFiles.push(fx);
       await python(MOTION_SCRIPT, ['apply-video', '--input', source, '--output', fx,
-        '--params', JSON.stringify({ motion, motionStrength, effects, intensity, effectStrengths, effectRegion })], '영상 연출 실패');
+        '--params', JSON.stringify({ motion, motionStrength, effects, intensity, effectStrengths, effectRegion, effectRegions })], '영상 연출 실패');
       removeFiles([source]); // 이미 소비한 입력 중간 파일 즉시 정리
       job = { ...job, input: fx, prepared: true };
     }
@@ -928,6 +940,7 @@ app.post('/api/convert', async (req, res) => {
       intensity,
       effectStrengths,
       effectRegion,
+      effectRegions,
       colorAdjusted: Boolean(color),
       overlayApplied: Boolean(overlay),
     });
@@ -1004,7 +1017,7 @@ app.post('/api/motion', async (req, res) => {
     }
     const duration = Math.round(clamp(num(body.duration, 4), 2, 6) * 10) / 10;
     const uniqueEffects = [...new Set(effects)];
-    const { effectStrengths, effectRegion } = parseFxOptions(body, uniqueEffects);
+    const { effectStrengths, effectRegion, effectRegions } = parseFxOptions(body, uniqueEffects);
     const motionStrength = parseMotionStrength(body.motionStrength);
     const { targetMB, settings: requested } = gifOptions(body);
 
@@ -1023,7 +1036,7 @@ app.post('/api/motion', async (req, res) => {
     const fps = format === 'mp4' ? Math.max(MP4_FPS, requested.fps) : requested.fps;
     const rendered = path.join(TEMP_DIR, `${crypto.randomUUID()}_motion.mp4`);
     tempFiles.push(rendered);
-    const params = { crop, width, height, fps, duration, motion, motionStrength, effects: uniqueEffects, intensity, effectStrengths, effectRegion, color };
+    const params = { crop, width, height, fps, duration, motion, motionStrength, effects: uniqueEffects, intensity, effectStrengths, effectRegion, effectRegions, color };
     const overlay = await renderOverlay(overlayOptions, width, height, tempFiles);
     await python(MOTION_SCRIPT, ['render', '--input', input, '--output', rendered,
       '--params', JSON.stringify(params), ...(format === 'gif' ? ['--lossless'] : []),
@@ -1044,6 +1057,7 @@ app.post('/api/motion', async (req, res) => {
       intensity,
       effectStrengths,
       effectRegion,
+      effectRegions,
       crop,
       transition: endInput ? transition : null,
       colorAdjusted: Boolean(color),

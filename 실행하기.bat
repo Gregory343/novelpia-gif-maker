@@ -171,6 +171,11 @@ if not exist "%STATE_DIR%" mkdir "%STATE_DIR%"
 echo ok > "%SETUP_MARK%"
 
 :run
+rem 전용 노벨GIF 아이콘이 적용된 바로가기(노벨GIF.lnk)가 없으면 자동 생성
+if exist "%APP_DIR%\노벨GIF.lnk" goto after_shortcut
+if not exist "%APP_DIR%\public\novelgif.ico" goto after_shortcut
+powershell -NoProfile -Command "$d = $env:APP_DIR; $s = (New-Object -ComObject WScript.Shell).CreateShortcut((Join-Path $d '노벨GIF.lnk')); $s.TargetPath = (Join-Path $d '실행하기.bat'); $s.WorkingDirectory = $d; $s.IconLocation = (Join-Path $d 'public\novelgif.ico') + ',0'; $s.Description = '노벨GIF 실행'; $s.Save()" >nul 2>nul
+:after_shortcut
 rem 이미 켜져 있는 이전 버전 노벨GIF 가 있으면 안전하게 종료 후 재시작
 powershell -NoProfile -Command "try { $h = Invoke-RestMethod -Uri 'http://127.0.0.1:3456/api/health' -TimeoutSec 1; if ($h.app -eq 'novelpia-gif-maker') { Get-NetTCPConnection -LocalPort 3456 -State Listen -ErrorAction SilentlyContinue | ForEach-Object { Stop-Process -Id $_.OwningProcess -Force -ErrorAction SilentlyContinue }; Start-Sleep -Milliseconds 400 } } catch {}" >nul 2>nul
 set OPEN_BROWSER=1

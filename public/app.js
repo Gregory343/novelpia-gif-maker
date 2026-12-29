@@ -144,6 +144,7 @@ function renderBoxes() {
   $('cropInfo').textContent = `크롭: X ${r(crop.x)}, Y ${r(crop.y)}, 크기 ${r(crop.w)}×${r(crop.h)}`;
   renderWatermarks();
   videoRegion.render();
+  videoFxRegions.render();
 }
 
 // 상자 요소는 id 별로 유지 (드래그 중에 다시 만들면 포인터 추적이 끊김)
@@ -286,32 +287,36 @@ $('marginBtn').addEventListener('click', () => { crop = largestCrop(0.08); rende
 // ---------- 효과 영역 (두 탭 공용) ----------
 // 좌표는 크롭 상자 대비 비율(0~1)로 저장해, 크롭을 옮기거나 크기를 바꿔도 함께 따라감
 const FX_REGION_DEFAULT = { x: 0.1, y: 0.1, w: 0.8, h: 0.5 };
+const regionToMedia = (rel, c) => ({ x: c.x + rel.x * c.w, y: c.y + rel.y * c.h, w: rel.w * c.w, h: rel.h * c.h });
+// 크롭 밖으로 나가지 않게: 이동은 위치를 제한하고, 크기 조절은 크롭과 겹치는 부분만 남김
+function regionFromMedia(next, current, c) {
+  const moving = Math.abs(next.w - current.w) < 1e-6 && Math.abs(next.h - current.h) < 1e-6;
+  const fit = (pos, size, cropPos, cropSize) => {
+    if (moving) return [clamp(pos, cropPos, cropPos + cropSize - size), size];
+    const from = clamp(pos, cropPos, cropPos + cropSize);
+    const length = Math.max(clamp(pos + size, cropPos, cropPos + cropSize) - from, cropSize * 0.08);
+    return [Math.min(from, cropPos + cropSize - length), length];
+  };
+  const [x, w] = fit(next.x, next.w, c.x, c.w);
+  const [y, h] = fit(next.y, next.h, c.y, c.h);
+  return { x: (x - c.x) / c.w, y: (y - c.y) / c.h, w: w / c.w, h: h / c.h };
+}
+// 누른 영역 상자를 다른 영역 상자들 위로 (워터마크 상자보다는 아래)
+function raiseRegionBox(el) {
+  const others = [...el.parentElement.querySelectorAll('.fx-region-box')].filter((b) => b !== el)
+    .sort((a, b) => Number(a.style.zIndex || 2) - Number(b.style.zIndex || 2));
+  [...others, el].forEach((b, i) => { b.style.zIndex = 3 + i; });
+}
 function createFxRegion({ toggle, reset, box, getCrop, view }) {
   let rel = { ...FX_REGION_DEFAULT };
-  const toMedia = () => {
-    const c = getCrop();
-    return { x: c.x + rel.x * c.w, y: c.y + rel.y * c.h, w: rel.w * c.w, h: rel.h * c.h };
-  };
+  const toMedia = () => regionToMedia(rel, getCrop());
   const render = () => {
     reset.hidden = !toggle.checked;
     box.hidden = !toggle.checked || !view.media();
     if (!box.hidden) drawBox(box, toMedia(), view.media());
   };
-  // 크롭 밖으로 나가지 않게: 이동은 위치를 제한하고, 크기 조절은 크롭과 겹치는 부분만 남김
-  const setBox = (next) => {
-    const c = getCrop();
-    const current = toMedia();
-    const moving = Math.abs(next.w - current.w) < 1e-6 && Math.abs(next.h - current.h) < 1e-6;
-    const fit = (pos, size, cropPos, cropSize) => {
-      if (moving) return [clamp(pos, cropPos, cropPos + cropSize - size), size];
-      const from = clamp(pos, cropPos, cropPos + cropSize);
-      const length = Math.max(clamp(pos + size, cropPos, cropPos + cropSize) - from, cropSize * 0.08);
-      return [Math.min(from, cropPos + cropSize - length), length];
-    };
-    const [x, w] = fit(next.x, next.w, c.x, c.w);
-    const [y, h] = fit(next.y, next.h, c.y, c.h);
-    rel = { x: (x - c.x) / c.w, y: (y - c.y) / c.h, w: w / c.w, h: h / c.h };
-  };
+  const setBox = (next) => { rel = regionFromMedia(next, toMedia(), getCrop()); };
+  box.addEventListener('pointerdown', () => raiseRegionBox(box));
   makeDraggable(box, toMedia, setBox, null, { media: view.media, stage: view.stage, render });
   toggle.addEventListener('change', render);
   const restore = () => { rel = { ...FX_REGION_DEFAULT }; render(); };
@@ -344,7 +349,15 @@ function buildStrengthSliders(fieldset) {
     const show = () => { output.textContent = `${Number(range.value).toFixed(1)}×`; };
     range.addEventListener('input', show);
     show();
-    row.append(range, output);
+    const region = document.createElement('button');
+    region.type = 'button';
+    region.className = 'fx-region-toggle';
+    region.textContent = '🎯 영역';
+    region.title = '이 효과만 적용할 영역 지정';
+    region.dataset.effect = label.querySelector('input').value;
+    region.setAttribute('aria-pressed', 'false');
+    region.setAttribute('aria-label', `${label.textContent.trim()} 개별 영역`);
+    row.append(range, output, region);
     label.replaceWith(item);
     item.append(label, row);
   }
@@ -361,9 +374,75 @@ function setEffectSelection(fieldset, effects, strengths = {}) {
     range.value = strengths[box.value] ?? 1;
     range.dispatchEvent(new Event('input')); // 수치 표시 갱신
   }
+  fieldset.dispatchEvent(new Event('fxselection')); // 해제된 효과의 개별 영역 정리
 }
 buildStrengthSliders($('effects'));
 buildStrengthSliders($('videoEffects'));
+
+// ---------- 효과별 개별 영역 (두 탭 공용) ----------
+function createEffectRegions({ fieldset, getCrop, view }) {
+  const active = new Map(); // 효과 이름 → { rel, el, slot }
+  const toggleOf = (name) => fieldset.querySelector(`.fx-region-toggle[data-effect="${name}"]`);
+  const render = () => {
+    const media = view.media();
+    for (const { rel, el } of active.values()) {
+      el.hidden = !media;
+      if (media) drawBox(el, regionToMedia(rel, getCrop()), media);
+    }
+  };
+  const remove = (name) => {
+    const entry = active.get(name);
+    if (!entry) return;
+    entry.el.remove();
+    active.delete(name);
+    view.stage.classList.remove('dragging');
+    toggleOf(name).setAttribute('aria-pressed', 'false');
+  };
+  const add = (name) => {
+    // 비어 있는 가장 앞 번호로 위치를 어긋나게 배치
+    const used = new Set([...active.values()].map((e) => e.slot));
+    let slot = 0;
+    while (used.has(slot)) slot += 1;
+    const rel = { x: 0.06 + (slot % 5) * 0.08, y: 0.08 + (slot % 5) * 0.1 + Math.floor(slot / 5) * 0.03, w: 0.6, h: 0.4 };
+    const el = document.createElement('div');
+    el.className = 'box fx-region-box fx-own';
+    el.dataset.effect = name;
+    el.innerHTML = '<span><b></b><button type="button" class="fx-del">×</button></span>'
+      + '<i data-h="nw"></i><i data-h="ne"></i><i data-h="sw"></i><i data-h="se"></i>';
+    el.querySelector('b').textContent = EFFECT_LABELS[name]; // motion.js
+    const del = el.querySelector('.fx-del');
+    del.setAttribute('aria-label', `${EFFECT_LABELS[name]} 개별 영역 해제`);
+    del.addEventListener('pointerdown', (e) => e.stopPropagation()); // 해제 버튼은 드래그 제외
+    del.addEventListener('click', () => remove(name));
+    const entry = { rel, el, slot };
+    const toMedia = () => regionToMedia(entry.rel, getCrop());
+    el.addEventListener('pointerdown', () => raiseRegionBox(el));
+    view.stage.appendChild(el);
+    makeDraggable(el, toMedia, (next) => { entry.rel = regionFromMedia(next, toMedia(), getCrop()); }, null,
+      { media: view.media, stage: view.stage, render });
+    active.set(name, entry);
+    toggleOf(name).setAttribute('aria-pressed', 'true');
+    raiseRegionBox(el);
+    render();
+  };
+  fieldset.addEventListener('click', (e) => {
+    const name = e.target.closest('.fx-region-toggle')?.dataset.effect;
+    if (!name) return;
+    if (active.has(name)) remove(name);
+    else add(name);
+  });
+  const prune = () => {
+    const checked = checkedEffects(fieldset);
+    [...active.keys()].filter((name) => !checked.includes(name)).forEach(remove);
+  };
+  fieldset.addEventListener('change', prune);
+  fieldset.addEventListener('fxselection', prune);
+  return {
+    render,
+    value: () => Object.fromEntries([...active].map(([name, { rel }]) => [name, { ...rel }])),
+  };
+}
+const videoFxRegions = createEffectRegions({ fieldset: $('videoEffects'), getCrop: () => crop, view: videoView });
 
 // ---------- 워터마크 프리셋 ----------
 // 크기와 여백은 영상의 짧은 변에 대한 비율. at: tl(좌상단) / br(우하단)
@@ -740,6 +819,7 @@ const videoFxValues = () => ({
   intensity: $('videoIntensity').value,
   effectStrengths: effectStrengthValues($('videoEffects')),
   effectRegion: videoRegion.value(),
+  effectRegions: videoFxRegions.value(),
 });
 
 // ---------- 변환 ----------

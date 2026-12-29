@@ -443,22 +443,8 @@ $('videoFxReset').addEventListener('click', (e) => {
     maskCtx.fillRect(left, top, (x + w) * W + bleed(x + w > 0.995) - left, (y + h) * H + bleed(y + h > 0.995) - top);
   }
 
-  // fx: { effects, intensity, effectStrengths, effectRegion }, source: 글리치용 원본 조각 그리기 함수
-  function paintEffects(target, fx, seconds, now, source) {
-    const region = fx.effectRegion;
-    ctx = region ? layerCtx : target;
-    loopSeconds = seconds;
-    const t = (now / 1000) % seconds;
-    const p = t / seconds;
-    target.clearRect(0, 0, W, H);
-    if (region) ctx.clearRect(0, 0, W, H);
-    for (const name of ORDER) {
-      if (!fx.effects.includes(name)) continue;
-      ctx.save();
-      EFFECT_DRAW[name](t, p, AMOUNT[fx.intensity] * (fx.effectStrengths[name] ?? 1), source);
-      ctx.restore();
-    }
-    if (!region) return;
+  // 공통 영역용 임시 캔버스에 모인 효과를 마스크로 잘라 화면에 올림
+  function flushLayer(target, region) {
     buildMask(region);
     layerCtx.save();
     layerCtx.globalAlpha = 1;
@@ -466,6 +452,37 @@ $('videoFxReset').addEventListener('click', (e) => {
     layerCtx.drawImage(mask, 0, 0);
     layerCtx.restore();
     target.drawImage(layer, 0, 0);
+    layerCtx.clearRect(0, 0, W, H);
+  }
+
+  // fx: { effects, intensity, effectStrengths, effectRegion, effectRegions }, source: 글리치용 원본 조각 그리기 함수
+  function paintEffects(target, fx, seconds, now, source) {
+    const common = fx.effectRegion;
+    loopSeconds = seconds;
+    const t = (now / 1000) % seconds;
+    const p = t / seconds;
+    target.clearRect(0, 0, W, H);
+    layerCtx.clearRect(0, 0, W, H);
+    let pending = false; // 임시 캔버스에 아직 올리지 않은 효과가 있는지
+    for (const name of ORDER) {
+      if (!fx.effects.includes(name)) continue;
+      const own = fx.effectRegions[name];
+      if (own && pending) { // 합성 순서 유지
+        flushLayer(target, common);
+        pending = false;
+      }
+      ctx = !own && common ? layerCtx : target;
+      ctx.save();
+      if (own) {
+        ctx.beginPath();
+        ctx.rect(own.x * W, own.y * H, own.w * W, own.h * H);
+        ctx.clip();
+      }
+      EFFECT_DRAW[name](t, p, AMOUNT[fx.intensity] * (fx.effectStrengths[name] ?? 1), source);
+      ctx.restore();
+      if (ctx === layerCtx) pending = true;
+    }
+    if (pending) flushLayer(target, common);
   }
 
   // 크롭 영역 area 를 zoom/pan/tilt 로 그림
@@ -556,6 +573,7 @@ $('videoFxReset').addEventListener('click', (e) => {
       intensity: $('intensity').value,
       effectStrengths: effectStrengthValues($('effects')),
       effectRegion: imageRegion.value(),
+      effectRegions: imageFxRegions.value(),
     }, seconds, now, (c, y, height, dx) => c.drawImage(base, 0, y, W, height, dx, y, W, height));
   }
 
@@ -661,6 +679,9 @@ $('videoFxReset').addEventListener('click', (e) => {
   // 효과·장르 프리셋·카메라 모션·강도·전환 방식을 고르면 버튼 누를 필요 없이 즉시 실시간 미리보기 시작
   $('effects')?.addEventListener('change', autoStartPreview);
   $('imageFxRegion').addEventListener('change', autoStartPreview);
+  $('effects').addEventListener('click', (e) => {
+    if (e.target.closest('.fx-region-toggle')) autoStartPreview();
+  });
   $('genrePresets')?.addEventListener('click', (e) => {
     if (e.target.closest('button[data-genre]')) autoStartPreview();
   });
