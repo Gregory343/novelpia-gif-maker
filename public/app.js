@@ -143,6 +143,7 @@ function renderBoxes() {
   drawBox($('cropBox'), crop);
   $('cropInfo').textContent = `크롭: X ${r(crop.x)}, Y ${r(crop.y)}, 크기 ${r(crop.w)}×${r(crop.h)}`;
   renderWatermarks();
+  videoRegion.render();
 }
 
 // 상자 요소는 id 별로 유지 (드래그 중에 다시 만들면 포인터 추적이 끊김)
@@ -223,6 +224,7 @@ function makeDraggable(el, getBox, setBox, ratio, view = videoView) {
     const sy = e.clientY;
     const scale = media.width / view.stage.getBoundingClientRect().width;
     el.setPointerCapture(e.pointerId);
+    view.stage.classList.add('dragging'); // 드래그 중에는 모션 미리보기를 멈춤
 
     const move = (ev) => {
       if (ev.pointerId !== activePointerId) return;
@@ -260,6 +262,7 @@ function makeDraggable(el, getBox, setBox, ratio, view = videoView) {
     const up = (ev) => {
       if (ev.pointerId !== activePointerId) return;
       activePointerId = null;
+      view.stage.classList.remove('dragging');
       el.removeEventListener('pointermove', move);
       el.removeEventListener('pointerup', up);
       el.removeEventListener('pointercancel', up);
@@ -279,6 +282,88 @@ $('centerBtn').addEventListener('click', () => {
 });
 $('maxBtn').addEventListener('click', () => { crop = largestCrop(0); renderBoxes(); });
 $('marginBtn').addEventListener('click', () => { crop = largestCrop(0.08); renderBoxes(); });
+
+// ---------- 효과 영역 (두 탭 공용) ----------
+// 좌표는 크롭 상자 대비 비율(0~1)로 저장해, 크롭을 옮기거나 크기를 바꿔도 함께 따라감
+const FX_REGION_DEFAULT = { x: 0.1, y: 0.1, w: 0.8, h: 0.5 };
+function createFxRegion({ toggle, reset, box, getCrop, view }) {
+  let rel = { ...FX_REGION_DEFAULT };
+  const toMedia = () => {
+    const c = getCrop();
+    return { x: c.x + rel.x * c.w, y: c.y + rel.y * c.h, w: rel.w * c.w, h: rel.h * c.h };
+  };
+  const render = () => {
+    reset.hidden = !toggle.checked;
+    box.hidden = !toggle.checked || !view.media();
+    if (!box.hidden) drawBox(box, toMedia(), view.media());
+  };
+  // 크롭 밖으로 나가지 않게: 이동은 위치를 제한하고, 크기 조절은 크롭과 겹치는 부분만 남김
+  const setBox = (next) => {
+    const c = getCrop();
+    const current = toMedia();
+    const moving = Math.abs(next.w - current.w) < 1e-6 && Math.abs(next.h - current.h) < 1e-6;
+    const fit = (pos, size, cropPos, cropSize) => {
+      if (moving) return [clamp(pos, cropPos, cropPos + cropSize - size), size];
+      const from = clamp(pos, cropPos, cropPos + cropSize);
+      const length = Math.max(clamp(pos + size, cropPos, cropPos + cropSize) - from, cropSize * 0.08);
+      return [Math.min(from, cropPos + cropSize - length), length];
+    };
+    const [x, w] = fit(next.x, next.w, c.x, c.w);
+    const [y, h] = fit(next.y, next.h, c.y, c.h);
+    rel = { x: (x - c.x) / c.w, y: (y - c.y) / c.h, w: w / c.w, h: h / c.h };
+  };
+  makeDraggable(box, toMedia, setBox, null, { media: view.media, stage: view.stage, render });
+  toggle.addEventListener('change', render);
+  const restore = () => { rel = { ...FX_REGION_DEFAULT }; render(); };
+  reset.addEventListener('click', restore);
+  render(); // 새로고침 시 브라우저가 체크 상태를 복원해도 버튼 표시를 맞춤
+  return {
+    render,
+    value: () => (toggle.checked ? { ...rel } : null),
+    off: () => { toggle.checked = false; restore(); },
+  };
+}
+const videoRegion = createFxRegion({
+  toggle: $('videoFxRegion'), reset: $('videoFxRegionReset'), box: $('videoFxRegionBox'),
+  getCrop: () => crop, view: videoView,
+});
+
+// ---------- 효과 선택 + 효과별 강도 슬라이더 (두 탭 공용) ----------
+// 체크박스마다 바로 아래에 슬라이더를 붙임. 체크한 효과의 슬라이더만 CSS 로 표시
+function buildStrengthSliders(fieldset) {
+  for (const label of [...fieldset.querySelectorAll('label.check')]) {
+    const item = document.createElement('div');
+    const row = document.createElement('div');
+    const range = document.createElement('input');
+    const output = document.createElement('output');
+    item.className = 'fx-item';
+    row.className = 'fx-strength';
+    Object.assign(range, { type: 'range', min: '0.2', max: '2', step: '0.1' });
+    range.defaultValue = '1';
+    range.setAttribute('aria-label', `${label.textContent.trim()} 강도`);
+    const show = () => { output.textContent = `${Number(range.value).toFixed(1)}×`; };
+    range.addEventListener('input', show);
+    show();
+    row.append(range, output);
+    label.replaceWith(item);
+    item.append(label, row);
+  }
+}
+const effectBoxes = (fieldset) => [...fieldset.querySelectorAll('input[type="checkbox"]')];
+const strengthInput = (box) => box.closest('.fx-item').querySelector('input[type="range"]');
+const checkedEffects = (fieldset) => effectBoxes(fieldset).filter((box) => box.checked).map((box) => box.value);
+const effectStrengthValues = (fieldset) => Object.fromEntries(effectBoxes(fieldset)
+  .filter((box) => box.checked).map((box) => [box.value, Number(strengthInput(box).value)]));
+function setEffectSelection(fieldset, effects, strengths = {}) {
+  for (const box of effectBoxes(fieldset)) {
+    box.checked = effects.includes(box.value);
+    const range = strengthInput(box);
+    range.value = strengths[box.value] ?? 1;
+    range.dispatchEvent(new Event('input')); // 수치 표시 갱신
+  }
+}
+buildStrengthSliders($('effects'));
+buildStrengthSliders($('videoEffects'));
 
 // ---------- 워터마크 프리셋 ----------
 // 크기와 여백은 영상의 짧은 변에 대한 비율. at: tl(좌상단) / br(우하단)
@@ -636,8 +721,10 @@ $('setEndBtn').addEventListener('click', () => meta && setEnd(video.currentTime)
 // ---------- 영상 연출 (모션 · 이펙트) ----------
 const videoFxValues = () => ({
   motion: $('videoMotion').value,
-  effects: [...$('videoEffects').querySelectorAll('input:checked')].map((el) => el.value),
+  effects: checkedEffects($('videoEffects')),
   intensity: $('videoIntensity').value,
+  effectStrengths: effectStrengthValues($('videoEffects')),
+  effectRegion: videoRegion.value(),
 });
 
 // ---------- 변환 ----------
@@ -735,7 +822,7 @@ function showResult(data, beforeDataUrl) {
     ['설정', `${s.fps}FPS · ${s.colors}색 · 디더링 ${s.dither}`],
     ['루프', data.boomerang ? '왕복(부메랑) 루프' : '일반 반복'],
     ...(data.motion !== 'none' ? [['모션', MOTION_LABELS[data.motion]]] : []),
-    ...(data.effects.length ? [['효과', data.effects.map((e) => EFFECT_LABELS[e]).join(', ')]] : []),
+    ...(data.effects.length ? [['효과', effectSummary(data)]] : []),
     ['자동 압축', compressionText(data)],
     ['워터마크', data.watermarkCount
       ? `${WM_LABELS[data.watermarkMode]} · ${data.watermarkCount}개`

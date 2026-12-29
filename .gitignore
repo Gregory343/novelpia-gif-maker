@@ -2,6 +2,7 @@ node_modules/
 uploads/
 output/
 temp/
+promo/
 __pycache__/
 *.pyc
 config.local.json

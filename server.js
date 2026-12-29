@@ -88,14 +88,18 @@ const DITHER_LIST = ['sierra2_4a', 'bayer', 'none'];
 const SIZE_LIST = ['400x600', '480x720', '720x1080', '1080x1620', 'original'];
 // 'original'(크롭 크기 그대로)의 안전 상한: 2160×3240 (메모리 폭주 방지)
 const MAX_ORIGINAL_W = 2160;
-const TARGET_LIST = [0, 5, 10]; // MB (0 = 제한 없음)
+const TARGET_LIST = [0, 5, 20]; // MB (0 = 제한 없음)
 const MAX_RETRY = 5;
 // 용량을 줄일 때 FPS 를 내려가는 단계
 const FPS_STEPS = [50, 30, 24, 20, 15, 12, 10, 8];
 const WM_MODES = ['lama', 'telea', 'delogo', 'none'];
 const MAX_WATERMARKS = 10;
 const MOTIONS = ['none', 'zoomin', 'zoomout', 'breath', 'pan', 'float', 'tilt', 'orbit', 'sway', 'shake', 'heartbeat'];
-const EFFECTS = ['sparkle', 'snow', 'petals', 'embers', 'sweep', 'rain', 'lightning', 'mist', 'aura', 'glow', 'bokeh', 'droplets'];
+const EFFECTS = ['sparkle', 'snow', 'petals', 'embers', 'sweep', 'rain', 'lightning', 'mist', 'aura', 'glow', 'bokeh', 'droplets',
+  'fireflies', 'feathers', 'leaves', 'starlight', 'lensflare', 'slash', 'blood', 'glitch'];
+// 효과별 개별 강도 범위
+const STRENGTH_MIN = 0.2;
+const STRENGTH_MAX = 2;
 const INTENSITIES = ['low', 'medium', 'high'];
 const TRANSITIONS = ['crossfade', 'dissolve_hold'];
 // 부메랑은 역재생을 위해 전체 프레임을 메모리에 올리므로 상한을 둠 (비압축 RGB 기준)
@@ -551,6 +555,37 @@ function outputSize(size, crop) {
   return [w, (w / 2) * 3];
 }
 
+// 효과별 강도 · 효과 영역 검사. 형식이 잘못되면 400
+function parseFxOptions(body, effects) {
+  const invalid = (message) => Object.assign(new Error(message), { status: 400 });
+  const isObject = (v) => typeof v === 'object' && v !== null && !Array.isArray(v);
+
+  const rawStrengths = body.effectStrengths ?? {};
+  if (!isObject(rawStrengths)) throw invalid('효과별 강도 설정이 올바르지 않습니다.');
+  const effectStrengths = {};
+  for (const name of effects) {
+    const value = rawStrengths[name];
+    if (Number.isFinite(value)) effectStrengths[name] = clamp(value, STRENGTH_MIN, STRENGTH_MAX);
+  }
+
+  // 크롭 영역 대비 비율(0~1). 밖으로 나간 부분은 잘라냄. null 이면 전체 적용
+  let effectRegion = null;
+  const region = body.effectRegion ?? null;
+  if (region !== null) {
+    if (!isObject(region) || !['x', 'y', 'w', 'h'].every((k) => Number.isFinite(region[k]))) {
+      throw invalid('효과 영역 설정이 올바르지 않습니다.');
+    }
+    const round = (v) => Math.round(clamp(v, 0, 1) * 10000) / 10000;
+    const x = round(region.x);
+    const y = round(region.y);
+    const w = round(round(region.x + region.w) - x);
+    const h = round(round(region.y + region.h) - y);
+    if (w < 0.01 || h < 0.01) throw invalid('효과 영역이 크롭 영역 밖이거나 너무 작습니다.');
+    effectRegion = { x, y, w, h };
+  }
+  return { effectStrengths, effectRegion };
+}
+
 // GIF 옵션 (허용 목록 밖의 값은 기본값)
 const pick = (value, list, fallback) => (list.includes(value) ? value : fallback);
 function gifOptions(body) {
@@ -793,6 +828,7 @@ app.post('/api/convert', async (req, res) => {
       return res.status(400).json({ error: '모션 설정이 올바르지 않습니다.' });
     }
     const effects = [...new Set(rawEffects)];
+    const { effectStrengths, effectRegion } = parseFxOptions(body, effects);
     const hasVideoFx = motion !== 'none' || effects.length > 0;
 
     const color = parseColor(body.color);
@@ -831,7 +867,7 @@ app.post('/api/convert', async (req, res) => {
       const fx = path.join(TEMP_DIR, `${crypto.randomUUID()}_fx.mp4`);
       tempFiles.push(fx);
       await python(MOTION_SCRIPT, ['apply-video', '--input', source, '--output', fx,
-        '--params', JSON.stringify({ motion, effects, intensity })], '영상 연출 실패');
+        '--params', JSON.stringify({ motion, effects, intensity, effectStrengths, effectRegion })], '영상 연출 실패');
       removeFiles([source]); // 이미 소비한 입력 중간 파일 즉시 정리
       job = { ...job, input: fx, prepared: true };
     }
@@ -860,6 +896,8 @@ app.post('/api/convert', async (req, res) => {
       motion,
       effects,
       intensity,
+      effectStrengths,
+      effectRegion,
       colorAdjusted: Boolean(color),
       overlayApplied: Boolean(overlay),
     });
@@ -935,6 +973,8 @@ app.post('/api/motion', async (req, res) => {
       return res.status(400).json({ error: '모션 설정이 올바르지 않습니다.' });
     }
     const duration = Math.round(clamp(num(body.duration, 4), 2, 6) * 10) / 10;
+    const uniqueEffects = [...new Set(effects)];
+    const { effectStrengths, effectRegion } = parseFxOptions(body, uniqueEffects);
     const { targetMB, settings: requested } = gifOptions(body);
 
     // PNG 헤더(IHDR)에서 원본 크기를 읽어 크롭을 보정
@@ -952,7 +992,7 @@ app.post('/api/motion', async (req, res) => {
     const fps = format === 'mp4' ? Math.max(MP4_FPS, requested.fps) : requested.fps;
     const rendered = path.join(TEMP_DIR, `${crypto.randomUUID()}_motion.mp4`);
     tempFiles.push(rendered);
-    const params = { crop, width, height, fps, duration, motion, effects: [...new Set(effects)], intensity, color };
+    const params = { crop, width, height, fps, duration, motion, effects: uniqueEffects, intensity, effectStrengths, effectRegion, color };
     const overlay = await renderOverlay(overlayOptions, width, height, tempFiles);
     await python(MOTION_SCRIPT, ['render', '--input', input, '--output', rendered,
       '--params', JSON.stringify(params), ...(format === 'gif' ? ['--lossless'] : []),
@@ -970,6 +1010,8 @@ app.post('/api/motion', async (req, res) => {
       motion,
       effects: params.effects,
       intensity,
+      effectStrengths,
+      effectRegion,
       crop,
       transition: endInput ? transition : null,
       colorAdjusted: Boolean(color),

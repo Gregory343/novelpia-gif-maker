@@ -131,7 +131,9 @@ fieldset .check { margin: 0 0 6px; color: var(--text); }
   box-shadow: 0 0 0 9999px rgba(0, 0, 0, 0.55);
   z-index: 1;
 }
-.box.wm-box { border: 2px dashed var(--danger); background: rgba(255, 77, 94, 0.15); z-index: 2; }
+.box.wm-box { border: 2px dashed var(--danger); background: rgba(255, 77, 94, 0.15); z-index: 3; }
+.box.fx-region-box { border: 2px dashed #22d3ee; background: rgba(34, 211, 238, 0.07); z-index: 2; }
+.fx-region-box span { position: absolute; top: 2px; left: 50%; transform: translateX(-50%); padding: 0 6px; border-radius: 3px; background: #22d3ee; color: #04252b; font-size: 11px; line-height: 16px; white-space: nowrap; pointer-events: none; }
 .wm-box span, .wm-box .wm-del {
   position: absolute;
   bottom: calc(100% + 6px);
@@ -151,6 +153,7 @@ fieldset .check { margin: 0 0 6px; color: var(--text); }
 #wmList { margin: 4px 0 8px; padding-left: 0; list-style: none; color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
 .box i { position: absolute; width: 14px; height: 14px; background: #fff; border: 1px solid #000; border-radius: 3px; }
 .box.wm-box i { width: 10px; height: 10px; background: var(--danger); border-color: #fff; }
+.box.fx-region-box i { width: 12px; height: 12px; background: #22d3ee; }
 .box i[data-h="nw"] { left: -6px; top: -6px; cursor: nwse-resize; }
 .box i[data-h="ne"] { right: -6px; top: -6px; cursor: nesw-resize; }
 .box i[data-h="sw"] { left: -6px; bottom: -6px; cursor: nesw-resize; }
@@ -265,6 +268,15 @@ dd { margin: 0; }
 .subtabs button[aria-selected="true"] { border-color: var(--accent); background: #2a2450; font-weight: 700; }
 #effects, #videoEffects { display: grid; grid-template-columns: 1fr 1fr; column-gap: 8px; }
 #effects .check, #videoEffects .check { margin: 0 0 4px; font-size: 12px; }
+/* 효과별 강도: 체크한 효과에만 표시 */
+.fx-item { min-width: 0; }
+.fx-strength { display: none; align-items: center; gap: 4px; margin: -2px 0 6px; color: var(--muted); font-size: 11px; }
+.fx-item:has(input:checked) .fx-strength { display: flex; }
+.fx-strength input[type="range"] { min-width: 0; width: 100%; margin: 0; }
+.fx-strength output { min-width: 28px; text-align: right; font-variant-numeric: tabular-nums; }
+.fx-region-row { justify-content: space-between; margin-bottom: 2px; }
+.fx-region-row .check { margin: 0; color: var(--text); }
+.fx-region-row button { padding: 3px 9px; font-size: 12px; }
 .fx-badge { margin-left: 6px; padding: 2px 8px; border-radius: 999px; background: #2a2450; border: 1px solid var(--accent); font-size: 11px; font-weight: 400; white-space: nowrap; }
 #videoFxReset { margin-left: 4px; padding: 1px 8px; font-size: 11px; font-weight: 400; }
 
@@ -328,6 +340,7 @@ main > aside { align-self: stretch; }
   /* 모서리 손잡이는 보이는 크기보다 넓게 터치 */
   .box i { width: 18px; height: 18px; }
   .box.wm-box i { width: 14px; height: 14px; }
+  .box.fx-region-box i { width: 16px; height: 16px; }
   .box i::after { content: ""; position: absolute; inset: -10px; }
   #videoFxReset { min-height: 32px; }
   .wm-box .wm-del { min-height: 0; width: 26px; height: 26px; line-height: 26px; font-size: 16px; }

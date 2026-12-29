@@ -8,6 +8,7 @@ python motion.py apply-video --input in.mp4 --output out.mp4 --params '{"motion"
 
 render 의 params: crop{x,y,w,h}, width, height, fps, duration, motion, effects[], intensity,
                   color{brightness,contrast,saturation,sharpen} (선택)
+공통 선택 params: effectStrengths{효과:0.2~2.0}, effectRegion{x,y,w,h: 출력 대비 0~1} (apply-video 에도 적용)
 끝 이미지를 주면 시작 → 끝 → 시작으로 전환합니다 (끝 이미지는 출력 비율로 중앙 크롭).
 모든 움직임은 진행률 p(0~1)의 주기 함수라서 마지막 프레임이 첫 프레임으로 자연스럽게 이어집니다.
 """
@@ -34,7 +35,9 @@ HEART_ZOOM = 0.08  # 심장 박동 줌 폭
 FADE = 0.25        # 줌 인/아웃 루프 연결용 디졸브 구간
 INTENSITY = {"low": 0.5, "medium": 1.0, "high": 1.8}
 MOTIONS = ["none", "zoomin", "zoomout", "breath", "pan", "float", "tilt", "orbit", "sway", "shake", "heartbeat"]
-EFFECTS = ["sparkle", "snow", "petals", "embers", "sweep", "rain", "lightning", "mist", "aura", "glow", "bokeh", "droplets"]
+EFFECTS = ["sparkle", "snow", "petals", "embers", "sweep", "rain", "lightning", "mist", "aura", "glow", "bokeh", "droplets",
+           "fireflies", "feathers", "leaves", "starlight", "lensflare", "slash", "blood", "glitch"]
+STRENGTH_MIN, STRENGTH_MAX = 0.2, 2.0
 TRANSITIONS = ["crossfade", "dissolve_hold"]
 LOSSLESS_CODEC = ["-c:v", "libx264rgb", "-preset", "ultrafast", "-crf", "0", "-pix_fmt", "bgr24"]
 
@@ -315,29 +318,148 @@ def water_drop(canvas, source, cx, cy, rx, ry, light=1.0):
     target += (lens - target) * mask[..., None]
 
 
+def rotate_sprite(sprite, degrees, squash=1.0):
+    """스프라이트를 가로로 squash 만큼 눌러(뒤집힘) 회전."""
+    sh, sw = sprite.shape
+    pad = int(math.ceil(math.hypot(sw, sh))) | 1
+    theta = math.radians(degrees)
+    cos, sin = math.cos(theta), math.sin(theta)
+    matrix = np.float32([[cos * squash, -sin, 0], [sin * squash, cos, 0]])
+    matrix[:, 2] = np.float32([(pad - 1) / 2] * 2) - matrix[:, :2] @ np.float32([(sw - 1) / 2, (sh - 1) / 2])
+    return cv2.warpAffine(sprite, matrix, (pad, pad), flags=cv2.INTER_LINEAR)
+
+
+def polygon_sprite(length, polygons, lines=()):
+    """-1~1 좌표의 다각형을 4배 크기로 그린 뒤 축소. lines: (점 목록, 밝기, 굵기 비율) 로 덧그리는 잎맥/깃대."""
+    size = max(8, int(length * 4))
+    big = np.zeros((size, size), np.uint8)
+    half = size / 2
+    to_px = lambda points: np.int32([(half + x * half, half + y * half) for x, y in points])
+    cv2.fillPoly(big, [to_px(points) for points in polygons], 225, cv2.LINE_AA)
+    for points, value, thick in lines:
+        cv2.polylines(big, [to_px(points)], False, value, max(1, round(size * thick)), cv2.LINE_AA)
+    small = cv2.resize(big, (max(3, size // 4), max(3, size // 4)), interpolation=cv2.INTER_AREA)
+    return small.astype(np.float32) / 255.0
+
+
+def feather_sprite(length):
+    """결이 살짝 갈라진 깃털 (가운데 깃대는 밝게)."""
+    vane = [(0.0, -0.95), (0.17, -0.74), (0.29, -0.44), (0.31, -0.10), (0.16, -0.02), (0.29, 0.08), (0.22, 0.38),
+            (0.06, 0.60), (-0.07, 0.62), (-0.24, 0.42), (-0.30, 0.20), (-0.15, 0.16), (-0.31, 0.04),
+            (-0.29, -0.34), (-0.17, -0.70)]
+    return polygon_sprite(length, [vane], [([(0.0, -0.85), (0.02, 0.0), (0.0, 0.55), (-0.06, 0.95)], 255, 0.04)])
+
+
+def leaf_sprite(length):
+    """다섯 갈래 단풍잎."""
+    half = [(0.0, -0.95), (0.16, -0.55), (0.42, -0.66), (0.36, -0.28), (0.92, -0.34), (0.70, -0.04),
+            (0.82, 0.12), (0.36, 0.26), (0.46, 0.55), (0.06, 0.44)]
+    outline = half + [(-x, y) for x, y in reversed(half[1:])]
+    veins = [([(0.0, 0.95), (0.0, -0.6)], 150, 0.035), ([(0.62, -0.2), (0.0, 0.25), (-0.62, -0.2)], 150, 0.025)]
+    return polygon_sprite(length, [outline], veins)
+
+
+def screen(canvas, mask, color, power=1.0):
+    """0~1 마스크 위치에 color(BGR) 빛을 스크린 합성."""
+    canvas += (255.0 - canvas) * (np.float32(color) / 255.0) * (np.clip(mask * power, 0, 1))[..., None]
+
+
+def cloud_tile(rng, rows, width, cells_x, cells_y):
+    """좌우가 이어지는 부드러운 구름 무늬 (0~1)."""
+    total = np.zeros((rows, width), np.float32)
+    for octave, weight in ((1, 0.65), (2, 0.35)):
+        grid = rng.random((cells_y * octave, cells_x * octave)).astype(np.float32)
+        pad = 2
+        wrapped = np.pad(grid, ((0, 0), (pad, pad)), mode="wrap")
+        cell = width / (cells_x * octave)
+        big = cv2.resize(wrapped, (round(cell * wrapped.shape[1]), rows), interpolation=cv2.INTER_CUBIC)
+        offset = round(cell * pad)
+        total += weight * big[:, offset:offset + width]
+    return np.clip((total - 0.3) / 0.45, 0, 1)
+
+
+def drift_clouds(layers, p, out_width, frame_height):
+    """(무늬, 방향, 위상) 구름 레이어들을 좌우로 흘려 합친 밀도."""
+    rows = layers[0][0].shape[0]
+    density = np.zeros((rows, out_width), np.float32)
+    for texture, direction, phase in layers:
+        width = texture.shape[1]
+        position = np.arange(out_width) + ((direction * p + phase) % 1.0) * width
+        left = np.floor(position).astype(int)
+        frac = (position - left).astype(np.float32)
+        scrolled = texture[:, left % width] * (1 - frac) + texture[:, (left + 1) % width] * frac
+        bob = 0.02 * frame_height * math.sin(TAU * (p + phase))
+        density += cv2.warpAffine(scrolled, np.float32([[1, 0, 0], [0, 1, bob]]), (out_width, rows),
+                                  flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+    return density
+
+
+def clean_strengths(value):
+    """효과별 강도 {이름: 0.2~2.0}."""
+    if value is None:
+        return {}
+    if not isinstance(value, dict):
+        raise ValueError("효과별 강도 설정이 올바르지 않습니다.")
+    result = {}
+    for name, amount in value.items():
+        if name in EFFECTS and isinstance(amount, (int, float)) and math.isfinite(amount):
+            result[name] = min(STRENGTH_MAX, max(STRENGTH_MIN, float(amount)))
+    return result
+
+
+def region_mask(region, width, height):
+    """효과 영역 {x,y,w,h}(출력 대비 0~1) → 경계가 부드러운 (height, width, 1) 마스크. None 이면 전체 적용."""
+    if region is None:
+        return None
+    try:
+        x, y, w, h = (float(region[key]) for key in ("x", "y", "w", "h"))
+    except (TypeError, KeyError, ValueError):
+        raise ValueError("효과 영역 설정이 올바르지 않습니다.") from None
+    if not all(math.isfinite(v) for v in (x, y, w, h)):
+        raise ValueError("효과 영역 설정이 올바르지 않습니다.")
+    x0, x1 = (round(min(1.0, max(0.0, v)) * width) for v in (x, x + w))
+    y0, y1 = (round(min(1.0, max(0.0, v)) * height) for v in (y, y + h))
+    if x1 <= x0 or y1 <= y0:
+        raise ValueError("효과 영역이 너무 작습니다.")
+    mask = np.zeros((height, width), np.float32)
+    mask[y0:y1, x0:x1] = 1.0
+    sigma = min(width * 0.06, max(1.5, min(x1 - x0, y1 - y0) * 0.035))
+    # 화면 끝에 닿은 변은 흐려지지 않도록 가장자리를 복제
+    return cv2.GaussianBlur(mask, (0, 0), sigma, borderType=cv2.BORDER_REPLICATE)[..., None]
+
+
 class Effects:
-    def __init__(self, names, intensity, width, height, duration):
+    def __init__(self, names, intensity, width, height, duration, effect_strengths=None, effect_region=None):
         self.width, self.height = width, height
         self.duration = duration
-        self.strength = INTENSITY[intensity]
         self.scale = width / 400.0
         self.layers = []
-        # 나열 순서가 합성 순서: 화면 보정 → 안개/빛 → 입자 → 비 → 번개 → 렌즈에 맺힌 물방울. 숫자는 난수 시드
-        builders = [("glow", self._glow, 1005), ("mist", self._mist, 1006), ("sweep", self._sweep, 1000),
-                    ("aura", self._aura, 1007), ("snow", self._snow, 1001), ("petals", self._petals, 1002),
-                    ("embers", self._embers, 1003), ("sparkle", self._sparkle, 1004), ("rain", self._rain, 1008),
-                    ("bokeh", self._bokeh, 1010), ("lightning", self._lightning, 1009),
-                    ("droplets", self._droplets, 1011)]
+        strengths = clean_strengths(effect_strengths)
+        self.mask = region_mask(effect_region, width, height)
+        # 나열 순서가 합성 순서: 화면 보정 → 안개/빛 → 입자 → 비 → 번개/검기 → 렌즈에 맺힌 물방울 → 글리치. 숫자는 난수 시드
+        builders = [("glow", self._glow, 1005), ("mist", self._mist, 1006), ("blood", self._blood, 1017),
+                    ("sweep", self._sweep, 1000), ("lensflare", self._lensflare, 1016), ("aura", self._aura, 1007),
+                    ("snow", self._snow, 1001), ("petals", self._petals, 1002), ("leaves", self._leaves, 1014),
+                    ("feathers", self._feathers, 1013), ("embers", self._embers, 1003),
+                    ("fireflies", self._fireflies, 1012), ("starlight", self._starlight, 1015),
+                    ("sparkle", self._sparkle, 1004), ("rain", self._rain, 1008), ("bokeh", self._bokeh, 1010),
+                    ("lightning", self._lightning, 1009), ("slash", self._slash, 1018),
+                    ("droplets", self._droplets, 1011), ("glitch", self._glitch, 1019)]
         for name, build, seed in builders:
             if name in names:
+                # 최종 강도 = 전체 강도 × 효과별 강도 (각 레이어는 만들 때의 값을 사용)
+                self.strength = INTENSITY[intensity] * strengths.get(name, 1.0)
                 self.layers.append(build(np.random.default_rng(seed)))
 
     def apply(self, frame, p):
         if not self.layers:
             return frame
         canvas = frame.astype(np.float32)
+        base = None if self.mask is None else canvas.copy()
         for layer in self.layers:
             layer(canvas, p)
+        if base is not None:  # 지정한 영역에만 효과를 남김
+            canvas = base + (canvas - base) * self.mask
         return np.clip(canvas + 0.5, 0, 255).astype(np.uint8)
 
     def _count(self, base):
@@ -377,15 +499,9 @@ class Effects:
             for f in petals:
                 y = ((f["y"] + f["n"] * p) % 1.0) * 1.16 - 0.08
                 x = (f["x"] + f["drift"] * p) % 1.0 * 1.16 - 0.08 + f["sway"] * math.sin(TAU * (p + f["phase"]))
-                sh, sw = f["sprite"].shape
-                pad = int(math.ceil(math.hypot(sw, sh))) | 1
                 # 회전 + 좌우 뒤집힘(팔랑거림)
                 squash = 0.35 + 0.65 * abs(math.cos(TAU * (f["flip"] * p + f["phase"]) / 2))
-                theta = math.radians(f["angle"] + 360 * f["spin"] * p)
-                cos, sin = math.cos(theta), math.sin(theta)
-                matrix = np.float32([[cos * squash, -sin, 0], [sin * squash, cos, 0]])
-                matrix[:, 2] = np.float32([(pad - 1) / 2] * 2) - matrix[:, :2] @ np.float32([(sw - 1) / 2, (sh - 1) / 2])
-                sprite = cv2.warpAffine(f["sprite"], matrix, (pad, pad), flags=cv2.INTER_LINEAR)
+                sprite = rotate_sprite(f["sprite"], f["angle"] + 360 * f["spin"] * p, squash)
                 blit(canvas, sprite, f["color"], x * self.width, y * self.height, f["opacity"])
         return draw
 
@@ -518,20 +634,8 @@ class Effects:
         top = int(h * 0.4)
         rows = h - top
 
-        def tile(width, cells_x, cells_y):
-            """좌우가 이어지는 부드러운 구름 무늬 (0~1)."""
-            total = np.zeros((rows, width), np.float32)
-            for octave, weight in ((1, 0.65), (2, 0.35)):
-                grid = rng.random((cells_y * octave, cells_x * octave)).astype(np.float32)
-                pad = 2
-                wrapped = np.pad(grid, ((0, 0), (pad, pad)), mode="wrap")
-                cell = width / (cells_x * octave)
-                big = cv2.resize(wrapped, (round(cell * wrapped.shape[1]), rows), interpolation=cv2.INTER_CUBIC)
-                offset = round(cell * pad)
-                total += weight * big[:, offset:offset + width]
-            return np.clip((total - 0.3) / 0.45, 0, 1)
-
-        layers = [(tile(max(8, int(w * 1.1)), 3, 5), 1, 0.0), (tile(max(8, int(w * 0.7)), 2, 7), -1, 0.37)]
+        layers = [(cloud_tile(rng, rows, max(8, int(w * 1.1)), 3, 5), 1, 0.0),
+                  (cloud_tile(rng, rows, max(8, int(w * 0.7)), 2, 7), -1, 0.37)]
         y = np.linspace(0, 1, rows, dtype=np.float32)[:, None]
         rise = np.clip(y / 0.75, 0, 1)
         rise = rise * rise * (3 - 2 * rise)  # 위쪽은 서서히 사라짐
@@ -540,16 +644,7 @@ class Effects:
         color = np.float32([245, 232, 228])
 
         def draw(canvas, p):
-            density = np.zeros((rows, w), np.float32)
-            for texture, direction, phase in layers:
-                width = texture.shape[1]
-                position = np.arange(w) + ((direction * p + phase) % 1.0) * width
-                left = np.floor(position).astype(int)
-                frac = (position - left).astype(np.float32)
-                scrolled = texture[:, left % width] * (1 - frac) + texture[:, (left + 1) % width] * frac
-                bob = 0.02 * h * math.sin(TAU * (p + phase))
-                density += cv2.warpAffine(scrolled, np.float32([[1, 0, 0], [0, 1, bob]]), (w, rows),
-                                          flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+            density = drift_clouds(layers, p, w, h)
             alpha = np.clip(density * 0.6 * rise * edge * opacity, 0, 0.85)[..., None]
             canvas[top:] += (color - canvas[top:]) * alpha
         return draw
@@ -641,17 +736,264 @@ class Effects:
         yy = np.linspace(-1, 1, h, dtype=np.float32)[:, None]
         xx = np.linspace(-1, 1, w, dtype=np.float32)[None, :]
         vignette = np.clip((xx ** 2 + yy ** 2 - 0.35) / 1.65, 0, 1)[..., None]
+        strength = self.strength
 
         def draw(canvas, p):
             wave = math.sin(TAU * p)
             tiny = cv2.resize(canvas, small, interpolation=cv2.INTER_AREA)
             bright = tiny * np.clip((tiny.max(axis=2) - 110.0) / 145.0, 0, 1)[..., None]
             bloom = cv2.resize(cv2.GaussianBlur(bright, (0, 0), 3 * self.scale), (w, h), interpolation=cv2.INTER_LINEAR)
-            amount = min(1.0, (0.38 + 0.22 * wave) * self.strength)
+            amount = min(1.0, (0.38 + 0.22 * wave) * strength)
             canvas += (255.0 - canvas) * (bloom / 255.0) * amount
-            gain = 0.045 * self.strength * wave
+            gain = 0.045 * strength * wave
             canvas += ((255.0 - canvas) if gain > 0 else canvas) * gain
-            canvas *= 1 - vignette * min(0.6, (0.22 - 0.1 * wave) * self.strength)
+            canvas *= 1 - vignette * min(0.6, (0.22 - 0.1 * wave) * strength)
+        return draw
+
+    # ---------- 웹소설 특화 효과 (모두 p 의 주기가 1) ----------
+    def _fireflies(self, rng):
+        flies = []
+        for _ in range(self._count(24)):
+            radius = (1.4 + 1.6 * rng.random()) * self.scale
+            flies.append(dict(
+                x=rng.uniform(0.04, 0.96), y=rng.uniform(0.08, 0.96), core=dot_sprite(radius),
+                glow=dot_sprite(radius * 6, core=0.0), ax=rng.uniform(0.03, 0.11), ay=rng.uniform(0.02, 0.07),
+                fx=int(rng.integers(1, 3)), fy=int(rng.integers(1, 3)), px=rng.random(), py=rng.random(),
+                blink=self._cycles(2.0) + int(rng.integers(0, 2)), phase=rng.random()))
+
+        def draw(canvas, p):
+            q = p % 1.0
+            for f in flies:
+                x = f["x"] + f["ax"] * math.sin(TAU * (f["fx"] * q + f["px"])) + 0.02 * math.sin(TAU * (3 * q + f["py"]))
+                y = f["y"] + f["ay"] * math.cos(TAU * (f["fy"] * q + f["py"]))
+                opacity = 0.15 + 0.85 * max(0.0, math.sin(TAU * (f["blink"] * q + f["phase"]))) ** 1.5
+                px, py = x * self.width, y * self.height
+                blit(canvas, f["glow"], (40, 235, 190), px, py, opacity * 0.7, additive=True)
+                blit(canvas, f["core"], (160, 255, 250), px, py, opacity, additive=True)
+        return draw
+
+    def _falling(self, rng, sprites, colors, count, seconds, sway, spin_turns):
+        """화면 위에서 아래로 떨어지며 흔들리는 조각(깃털/낙엽). 화면 밖에서 처음 위치로 돌아감."""
+        items = []
+        for i in range(self._count(count)):
+            items.append(dict(
+                x=rng.random(), y=rng.random(), sprite=sprites(rng), color=colors[i % len(colors)],
+                n=self._cycles(seconds), sway=sway[0] + (sway[1] - sway[0]) * rng.random(), phase=rng.random(),
+                m=int(rng.integers(1, 3)), angle=rng.uniform(0, 360), spin=int(rng.choice([-1, 1])) * spin_turns,
+                flip=self._cycles(2.5), opacity=0.75 + 0.2 * rng.random()))
+        return items
+
+    def _feathers(self, rng):
+        items = self._falling(rng, lambda r: feather_sprite((24 + 20 * r.random()) * self.scale),
+                              [(255, 252, 250), (245, 240, 235)], 16, 7.0, (0.05, 0.11), 0)
+
+        def draw(canvas, p):
+            q = p % 1.0
+            for f in items:
+                wave = TAU * (f["m"] * q + f["phase"])
+                y = ((f["y"] + f["n"] * q) % 1.0) * 1.24 - 0.12
+                x = f["x"] + f["sway"] * math.sin(wave)
+                # 흔들리는 방향으로 기울어지며 살랑거림
+                angle = (60 if f["angle"] > 180 else -60) + 38 * math.cos(wave)
+                sprite = rotate_sprite(f["sprite"], angle, 0.6 + 0.4 * abs(math.cos(wave / 2)))
+                blit(canvas, sprite, f["color"], x * self.width, y * self.height, f["opacity"])
+        return draw
+
+    def _leaves(self, rng):
+        items = self._falling(rng, lambda r: leaf_sprite((21 + 18 * r.random()) * self.scale),
+                              [(36, 58, 196), (30, 112, 232), (28, 82, 214), (44, 150, 236)], 22, 4.5,
+                              (0.03, 0.08), self._cycles(4.0))
+
+        def draw(canvas, p):
+            q = p % 1.0
+            for f in items:
+                y = ((f["y"] + f["n"] * q) % 1.0) * 1.2 - 0.1
+                x = (f["x"] + q) % 1.0 * 1.2 - 0.1 + f["sway"] * math.sin(TAU * (f["m"] * q + f["phase"]))
+                squash = 0.3 + 0.7 * abs(math.cos(TAU * (f["flip"] * q + f["phase"]) / 2))
+                sprite = rotate_sprite(f["sprite"], f["angle"] + 360 * f["spin"] * q, squash)
+                blit(canvas, sprite, f["color"], x * self.width, y * self.height, f["opacity"])
+        return draw
+
+    def _starlight(self, rng):
+        w, h = self.width, self.height
+        stars = []
+        for i in range(self._count(46)):
+            big = i % 5 == 0
+            sprite = star_sprite(rng.uniform(5, 10) * self.scale) if big else dot_sprite(rng.uniform(0.8, 2.0) * self.scale)
+            stars.append(dict(x=rng.random(), y=rng.random() * 0.85, sprite=sprite,
+                              k=self._cycles(2.5) + int(rng.integers(0, 2)), phase=rng.random()))
+        total = self._count(max(1.0, self.duration / 2))
+        meteors = []
+        for i in range(total):  # 유성마다 겹치지 않는 시간대를 배정 (처음과 끝에는 없음)
+            meteors.append(dict(start=(i + 0.12 + 0.3 * rng.random()) / total,
+                                span=min(0.5 / total, 0.9 / self.duration),
+                                x=rng.uniform(0.55, 1.05), y=rng.uniform(0.02, 0.4)))
+
+        def draw(canvas, p):
+            q = p % 1.0
+            for f in stars:
+                wave = max(0.0, math.sin(TAU * (f["k"] * q + f["phase"])))
+                blit(canvas, f["sprite"], (255, 244, 225), f["x"] * w, f["y"] * h, 0.2 + 0.8 * wave ** 2, additive=True)
+            for m in meteors:
+                u = (q - m["start"]) / m["span"]
+                if not 0 < u < 1:
+                    continue
+                direction = np.float64([-0.84, 0.54])
+                head = np.float64([m["x"] * w, m["y"] * h]) + direction * (0.95 * w * u)
+                length = 0.34 * w * math.sin(math.pi * u) ** 0.5
+                mask = np.zeros((h, w), np.uint8)
+                for step in range(14, 0, -1):  # 꼬리: 머리에서 멀수록 가늘고 어둡게
+                    a = head - direction * length * step / 14
+                    b = head - direction * length * (step - 1) / 14
+                    fade = 1 - (step - 1) / 14
+                    cv2.line(mask, tuple(np.round(a * 16).astype(int).tolist()), tuple(np.round(b * 16).astype(int).tolist()),
+                             int(255 * fade), max(1, round(2.6 * fade * self.scale)), cv2.LINE_AA, 4)
+                core = mask.astype(np.float32) / 255.0
+                envelope = math.sin(math.pi * u) ** 0.6
+                screen(canvas, cv2.GaussianBlur(core, (0, 0), 3 * self.scale), (255, 200, 160), 2.2 * envelope)
+                screen(canvas, core, (255, 250, 240), envelope)
+                blit(canvas, star_sprite(11 * self.scale), (255, 250, 235), head[0], head[1], envelope, additive=True)
+        return draw
+
+    def _lensflare(self, rng):
+        w, h = self.width, self.height
+        ox, oy = 0.9 * w, 0.07 * h
+        yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
+        dist = np.sqrt((xx - ox) ** 2 + (yy - oy) ** 2)
+        angle = np.arctan2(yy - oy, xx - ox)
+        halo = 0.55 * np.exp(-(dist / (0.6 * w)) ** 2) + 0.65 * np.exp(-(dist / (0.17 * w)) ** 2)
+        falloff = np.exp(-dist / (0.55 * h)) * np.clip(dist / (0.12 * w), 0, 1)
+        amount = min(1.0, 0.7 * self.strength)
+        # 광원에서 화면 가운데를 지나는 선 위의 플레어 원: (위치, 반지름, 색, 밝기)
+        circles = [(t, bokeh_sprite(radius * self.scale), color, opacity) for t, radius, color, opacity in (
+            (0.32, 16, (130, 200, 255), 0.28), (0.55, 7, (200, 255, 190), 0.38),
+            (0.78, 30, (255, 190, 140), 0.17), (1.05, 12, (170, 150, 255), 0.30), (1.3, 46, (140, 210, 255), 0.11))]
+        phase = rng.random() * TAU
+
+        def draw(canvas, p):
+            q = p % 1.0
+            wave = math.sin(TAU * q)
+            turn = 0.22 * wave
+            rays = (0.5 + 0.5 * np.cos(9 * (angle + turn) + phase)) ** 6 + 0.6 * (0.5 + 0.5 * np.cos(17 * (angle - turn))) ** 10
+            screen(canvas, halo + 0.34 * rays * falloff, (150, 215, 255), amount * (0.88 + 0.12 * wave))
+            for t, sprite, color, opacity in circles:
+                shift = t + 0.03 * wave
+                blit(canvas, sprite, color, ox + (0.35 * w - ox) * shift, oy + (0.72 * h - oy) * shift,
+                     opacity * amount * (0.8 + 0.2 * math.cos(TAU * (q + t))), additive=True)
+        return draw
+
+    def _slash(self, rng):
+        w, h = self.width, self.height
+        total = min(5, self._count(2))
+        cuts = []
+        for i in range(total):
+            tilt = math.radians(rng.uniform(25, 52))
+            side = 1 if i % 2 == 0 else -1
+            direction = np.float64([math.cos(tilt) * side, math.sin(tilt)])
+            center = np.float64([rng.uniform(0.4, 0.6) * w, rng.uniform(0.32, 0.68) * h])
+            sparks = [(rng.random(), rng.uniform(-1, 1), rng.uniform(0.3, 1.0)) for _ in range(self._count(22))]
+            cuts.append(dict(start=(i + 0.2 + 0.25 * rng.random()) / total, span=min(0.5 / total, 0.65 / self.duration),
+                             a=center - direction * 0.72 * w, b=center + direction * 0.72 * w,
+                             normal=np.float64([-direction[1], direction[0]]), sparks=sparks))
+        ease = lambda v: 1 - (1 - min(1.0, max(0.0, v))) ** 3
+        power = min(1.0, 0.65 + 0.35 * self.strength)
+        thickness = 7.0 * self.scale * min(1.6, 0.6 + 0.4 * self.strength)
+
+        def draw(canvas, p):
+            q = p % 1.0
+            for c in cuts:
+                u = (q - c["start"]) / c["span"]
+                if not 0 < u < 1:
+                    continue
+                head = c["a"] + (c["b"] - c["a"]) * ease(u / 0.28)
+                tail = c["a"] + (c["b"] - c["a"]) * ease((u - 0.22) / 0.75)
+                fade = min(1.0, u * 12) * (1 - max(0.0, (u - 0.35) / 0.65))
+                middle = tail + (head - tail) * 0.6
+                wide = c["normal"] * thickness * (1 - 0.5 * u)
+                blade = np.round(np.float64([tail, middle + wide, head, middle - wide]) * 16).astype(np.int32)
+                mask = np.zeros((h, w), np.uint8)
+                cv2.fillPoly(mask, [blade], 255, cv2.LINE_AA, 4)
+                core = mask.astype(np.float32) / 255.0
+                screen(canvas, cv2.GaussianBlur(core, (0, 0), 9 * self.scale), (255, 170, 90), 2.6 * fade * power)
+                screen(canvas, core, (255, 250, 240), fade * power)
+                canvas += (255.0 - canvas) * (0.16 * power * max(0.0, 1 - abs(u - 0.2) / 0.2))  # 순간 섬광
+                after = u - 0.18
+                if after <= 0:
+                    continue
+                for along, across, speed in c["sparks"]:
+                    origin = c["a"] + (c["b"] - c["a"]) * (0.15 + 0.7 * along)
+                    pos = origin + c["normal"] * across * speed * after * 0.3 * w
+                    pos[1] += 0.12 * h * after ** 2
+                    blit(canvas, dot_sprite((1.2 + 2.2 * speed) * self.scale), (190, 230, 255), pos[0], pos[1],
+                         power * (1 - u), additive=True)
+        return draw
+
+    def _blood(self, rng):
+        w, h = self.width, self.height
+        top = int(h * 0.42)
+        rows = h - top
+        layers = [(cloud_tile(rng, rows, max(8, int(w * 1.15)), 3, 4), 1, 0.11),
+                  (cloud_tile(rng, rows, max(8, int(w * 0.75)), 2, 6), -1, 0.58)]
+        y = np.linspace(0, 1, rows, dtype=np.float32)[:, None]
+        rise = np.clip(y / 0.85, 0, 1) ** 1.6
+        opacity = min(1.0, 0.75 * self.strength)
+        color = np.float32([22, 6, 138])  # BGR 진홍
+        motes = []
+        for _ in range(self._count(48)):
+            radius = (1.2 + 2.6 * rng.random() ** 2) * self.scale
+            motes.append(dict(x=rng.random(), y=rng.random(), core=dot_sprite(radius), glow=dot_sprite(radius * 4, core=0.0),
+                              n=self._cycles(4.0), sway=0.01 + 0.04 * rng.random(), phase=rng.random()))
+
+        def draw(canvas, p):
+            q = p % 1.0
+            density = drift_clouds(layers, q, w, h)
+            alpha = np.clip((0.35 + 0.65 * density) * rise * opacity * (0.92 + 0.08 * math.sin(TAU * q)), 0, 0.88)[..., None]
+            canvas[top:] += (color - canvas[top:]) * alpha
+            for f in motes:
+                progress = (f["y"] + f["n"] * q) % 1.0
+                x = f["x"] + f["sway"] * math.sin(TAU * (q + f["phase"] + progress))
+                life = min(1.0, progress * 5) * (1 - progress) ** 0.8
+                px, py = x * w, (1.05 - progress * 0.72) * h
+                blit(canvas, f["glow"], (20, 0, 190), px, py, life * 0.7, additive=True)
+                blit(canvas, f["core"], (60, 40, 255), px, py, life)
+        return draw
+
+    def _glitch(self, rng):
+        w, h = self.width, self.height
+        span = min(0.1, 0.34 / self.duration)  # 루프 중 짧은 순간에만 발생
+        windows = [(0.22, span), (0.66, span * 0.7)]
+        strength = self.strength
+        count = max(2, round(6 * strength))
+        steps = [[(dict(shift=rng.uniform(0.5, 1.0) * rng.choice([-1, 1]),
+                        slices=[(rng.random(), rng.uniform(0.01, 0.07), rng.uniform(-1, 1)) for _ in range(count)],
+                        noise=[rng.random() for _ in range(count)]))
+                  for _ in range(8)] for _ in windows]
+        columns = np.arange(w)
+
+        def moved(pixels, offset):
+            return pixels[:, np.clip(columns - offset, 0, w - 1)]
+
+        def draw(canvas, p):
+            q = p % 1.0
+            for (start, length), frames in zip(windows, steps):
+                u = (q - start) / length
+                if not 0 <= u < 1:
+                    continue
+                f = frames[int(u * length * self.duration * 16) % len(frames)]
+                shift = int(round(f["shift"] * 0.022 * w * min(2.5, strength)))
+                for y0, height, offset in f["slices"]:  # 수평으로 어긋난 조각
+                    top = int(y0 * h)
+                    band = slice(top, min(h, top + max(2, int(height * h))))
+                    canvas[band] = moved(canvas[band], int(offset * 0.08 * w * min(2.0, strength)))
+                # RGB 색수차
+                canvas[..., 0] = moved(canvas[..., 0], shift)
+                canvas[..., 2] = moved(canvas[..., 2], -shift)
+                gap = max(3, round(3 * self.scale))
+                for row in range(max(1, gap // 3)):
+                    canvas[row::gap] *= 1 - min(0.45, 0.22 * strength)
+                for y in f["noise"]:
+                    top = int(y * (h - 1))
+                    canvas[top:top + max(1, round(self.scale))] += (255.0 - canvas[top:top + max(1, round(self.scale))]) * min(0.7, 0.35 * strength)
         return draw
 
 
@@ -684,7 +1026,8 @@ def render(args):
         with Image.open(args.end_input) as opened:
             end_camera = Camera(opened.convert("RGB"), cover_crop(*opened.size), width, height, motion,
                                 params.get("color"))
-    layers = Effects(effects, intensity, width, height, duration)
+    layers = Effects(effects, intensity, width, height, duration,
+                     params.get("effectStrengths"), params.get("effectRegion"))
     overlay = load_overlay(args.overlay, width, height) if args.overlay else None
 
     if args.lossless:  # GIF 원본용: 색 변환 오차가 없는 무손실 RGB
@@ -755,7 +1098,8 @@ def apply_video(args):
         raise ValueError("입력 영상에서 프레임이나 FPS 를 읽지 못했습니다.")
 
     camera = VideoCamera(width, height, motion)
-    layers = Effects(effects, intensity, width, height, total / fps)
+    layers = Effects(effects, intensity, width, height, total / fps,
+                     params.get("effectStrengths"), params.get("effectRegion"))
     capture = cv2.VideoCapture(args.input)
 
     def frames():

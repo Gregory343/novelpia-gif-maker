@@ -3,23 +3,23 @@
 
 // ---------- 장르별 원클릭 연출 ----------
 const GENRES = {
-  romance: { motion: 'breath', effects: ['petals', 'bokeh'], intensity: 'medium' },
-  dark: { motion: 'float', effects: ['embers', 'mist', 'lightning'], intensity: 'medium' },
-  noir: { motion: 'zoomin', effects: ['rain', 'droplets'], intensity: 'medium' },
-  holy: { motion: 'breath', effects: ['sweep', 'sparkle', 'glow'], intensity: 'medium' },
-  winter: { motion: 'sway', effects: ['snow', 'bokeh', 'glow'], intensity: 'medium' },
-  awaken: { motion: 'shake', effects: ['aura', 'lightning', 'sparkle'], intensity: 'high' },
-  thriller: { motion: 'heartbeat', effects: ['mist', 'sweep'], intensity: 'medium' },
-  dream: { motion: 'orbit', effects: ['bokeh', 'aura', 'glow'], intensity: 'medium' },
-  martial: { motion: 'tilt', effects: ['embers', 'sweep', 'mist'], intensity: 'medium' },
-  youth: { motion: 'pan', effects: ['petals', 'sparkle', 'sweep'], intensity: 'low' },
+  romance: { motion: 'breath', effects: ['petals', 'bokeh'], intensity: 'medium', strengths: { bokeh: 0.8 } },
+  dark: { motion: 'float', effects: ['embers', 'mist', 'lightning'], intensity: 'medium', strengths: { mist: 1.2, lightning: 0.8 } },
+  noir: { motion: 'zoomin', effects: ['rain', 'droplets'], intensity: 'medium', strengths: { droplets: 0.7 } },
+  holy: { motion: 'breath', effects: ['sweep', 'sparkle', 'glow'], intensity: 'medium', strengths: { glow: 1.2 } },
+  winter: { motion: 'sway', effects: ['snow', 'bokeh', 'glow'], intensity: 'medium', strengths: { bokeh: 0.7, glow: 0.8 } },
+  awaken: { motion: 'shake', effects: ['aura', 'lightning', 'sparkle'], intensity: 'high', strengths: { sparkle: 0.7 } },
+  thriller: { motion: 'heartbeat', effects: ['mist', 'sweep'], intensity: 'medium', strengths: { mist: 1.3, sweep: 0.6 } },
+  dream: { motion: 'orbit', effects: ['bokeh', 'aura', 'glow'], intensity: 'medium', strengths: { aura: 0.7 } },
+  martial: { motion: 'tilt', effects: ['embers', 'sweep', 'mist'], intensity: 'medium', strengths: { mist: 0.8 } },
+  youth: { motion: 'pan', effects: ['petals', 'sparkle', 'sweep'], intensity: 'low', strengths: { petals: 1.2 } },
 };
 $('genrePresets').addEventListener('click', (e) => {
   const genre = GENRES[e.target.dataset.genre];
   if (!genre) return;
   $('motionType').value = genre.motion;
   $('intensity').value = genre.intensity;
-  for (const box of $('effects').querySelectorAll('input')) box.checked = genre.effects.includes(box.value);
+  setEffectSelection($('effects'), genre.effects, genre.strengths);
   updateMotionCompat();
 });
 
@@ -34,10 +34,10 @@ function updateVideoFx() {
   $('videoFxBadge').hidden = $('videoFxReset').hidden = !parts.length;
   updateCompat();
 }
-function setVideoFx({ motion, effects, intensity }) {
+function setVideoFx({ motion, effects, intensity, strengths }) {
   $('videoMotion').value = motion;
   $('videoIntensity').value = intensity;
-  for (const box of $('videoEffects').querySelectorAll('input')) box.checked = effects.includes(box.value);
+  setEffectSelection($('videoEffects'), effects, strengths);
   // change 이벤트를 보내 배지와 미리보기를 함께 갱신
   $('videoMotion').dispatchEvent(new Event('change', { bubbles: true }));
 }
@@ -47,6 +47,7 @@ $('videoGenrePresets').addEventListener('click', (e) => {
 });
 $('videoFxReset').addEventListener('click', (e) => {
   e.preventDefault(); // summary 안의 버튼이라 패널이 여닫히지 않게
+  videoRegion.off();
   setVideoFx({ motion: 'none', effects: [], intensity: 'medium' });
 });
 
@@ -97,8 +98,26 @@ $('videoFxReset').addEventListener('click', (e) => {
     ctx.fillStyle = g;
     ctx.fillRect(x - radius, y - radius, radius * 2, radius * 2);
   }
+  // 꼬리(x0,y0)에서 머리(x1,y1)로 갈수록 밝아지는 빛줄기
+  function streak(x0, y0, x1, y1, width, rgb, alpha) {
+    const length = Math.hypot(x1 - x0, y1 - y0);
+    if (length < 1) return;
+    const nx = ((y0 - y1) / length) * (width / 2);
+    const ny = ((x1 - x0) / length) * (width / 2);
+    const g = ctx.createLinearGradient(x0, y0, x1, y1);
+    g.addColorStop(0, `rgba(${rgb},0)`);
+    g.addColorStop(1, `rgba(${rgb},1)`);
+    ctx.globalAlpha = clamp(alpha, 0, 1);
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.moveTo(x0, y0);
+    ctx.lineTo(x1 + nx, y1 + ny);
+    ctx.lineTo(x1 - ny * 1.5, y1 + nx * 1.5);
+    ctx.lineTo(x1 - nx, y1 - ny);
+    ctx.fill();
+  }
   const each = (count, strength, fn) => {
-    for (let i = 0; i < Math.round(count * strength); i++) fn(i);
+    for (let i = 0; i < Math.max(1, Math.round(count * strength)); i++) fn(i);
   };
 
   // t: 초 단위 시간, p: 루프 진행률(0~1), k: 강도
@@ -224,22 +243,225 @@ $('videoFxReset').addEventListener('click', (e) => {
         dot(x - r * 0.32, y - r * 0.4, r * 0.24, '#fff', 0.95);
       });
     },
+    fireflies(t, p, k) {
+      each(22, k, (i) => {
+        const fx = 1 + (i % 2);
+        const x = (rand(i, 1) + 0.07 * Math.sin(TAU * (fx * p + rand(i, 3)))) * W;
+        const y = (rand(i, 2) + 0.045 * Math.cos(TAU * (p + rand(i, 4)))) * H;
+        const alpha = 0.15 + 0.85 * Math.max(0, Math.sin(TAU * ((2 + (i % 2)) * p + rand(i, 5)))) ** 1.5;
+        glow(x, y, 10 + rand(i, 6) * 6, '190,235,40', alpha * 0.7);
+        dot(x, y, 1.3 + rand(i, 7), '#faffbe', alpha);
+      });
+    },
+    feathers(t, p, k) {
+      each(14, k, (i) => {
+        const wave = TAU * ((1 + (i % 2)) * p + rand(i, 3));
+        const x = (rand(i, 1) + 0.08 * Math.sin(wave)) * W;
+        const y = (wrap(rand(i, 2) + p) * 1.24 - 0.12) * H;
+        const r = 10 + rand(i, 4) * 8;
+        ctx.translate(x, y);
+        ctx.rotate((rand(i, 5) > 0.5 ? 1 : -1) * 1.05 + 0.66 * Math.cos(wave));
+        ctx.globalAlpha = 0.85;
+        ctx.fillStyle = '#fafaff';
+        ctx.beginPath();
+        ctx.ellipse(0, -r * 0.15, r * 0.28, r * 0.85, 0, 0, TAU);
+        ctx.fill();
+        ctx.strokeStyle = '#fff';
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(0, -r);
+        ctx.lineTo(-r * 0.05, r);
+        ctx.stroke();
+        ctx.setTransform(1, 0, 0, 1, 0, 0);
+      });
+    },
+    leaves(t, p, k) {
+      const colors = ['#c43a24', '#e8701e', '#d6521c', '#ec962c'];
+      // 다섯 갈래 잎: 바깥 끝과 안쪽 홈을 번갈아 연결
+      const points = [[0, -1], [0.22, -0.38], [0.9, -0.36], [0.45, 0.12], [0.5, 0.58], [0, 0.35],
+        [-0.5, 0.58], [-0.45, 0.12], [-0.9, -0.36], [-0.22, -0.38]];
+      each(20, k, (i) => {
+        const x = (wrap(rand(i, 1) + p) * 1.2 - 0.1 + 0.05 * Math.sin(TAU * (p + rand(i, 3)))) * W;
+        const y = (wrap(rand(i, 2) + p) * 1.2 - 0.1) * H;
+        const r = 8 + rand(i, 4) * 7;
+        ctx.translate(x, y);
+        ctx.rotate(TAU * (rand(i, 5) + (i % 2 ? p : -p)));
+        ctx.scale(0.3 + 0.7 * Math.abs(Math.cos(Math.PI * (2 * p + rand(i, 3)))), 1);
+        ctx.globalAlpha = 0.9;
+        ctx.fillStyle = colors[i % 4];
+        ctx.beginPath();
+        points.forEach(([px, py], n) => (n ? ctx.lineTo(px * r, py * r) : ctx.moveTo(px * r, py * r)));
+        ctx.fill();
+        ctx.fillRect(-0.5, 0, 1, r);
+        ctx.setTransform(1, 0, 0, 1, 0, 0);
+      });
+    },
+    starlight(t, p, k) {
+      each(40, k, (i) => {
+        const wave = Math.max(0, Math.sin(TAU * ((2 + (i % 2)) * p + rand(i, 3))));
+        const x = rand(i, 1) * W;
+        const y = rand(i, 2) * H * 0.85;
+        const alpha = 0.2 + 0.8 * wave ** 2;
+        dot(x, y, 0.8 + rand(i, 4) * 0.8, '#e1f4ff', alpha);
+        if (i % 5 === 0) {
+          ctx.fillRect(x - 5, y - 0.5, 10, 1);
+          ctx.fillRect(x - 0.5, y - 5, 1, 10);
+        }
+      });
+      const total = Math.max(1, Math.round(Math.max(1, loopSeconds / 2) * k));
+      for (let i = 0; i < total; i++) {
+        const u = (p - (i + 0.12 + 0.3 * rand(i, 6)) / total) / Math.min(0.5 / total, 0.9 / loopSeconds);
+        if (u <= 0 || u >= 1) continue;
+        const x = (0.55 + 0.5 * rand(i, 7)) * W - 0.84 * 0.95 * W * u;
+        const y = (0.02 + 0.38 * rand(i, 8)) * H + 0.54 * 0.95 * W * u;
+        const length = 0.34 * W * Math.sqrt(Math.sin(Math.PI * u));
+        const alpha = Math.sin(Math.PI * u) ** 0.6;
+        streak(x + 0.84 * length, y - 0.54 * length, x, y, 2.4, '190,215,255', alpha);
+        glow(x, y, 9, '235,245,255', alpha);
+      }
+    },
+    lensflare(t, p, k) {
+      const amount = Math.min(1, 0.7 * k) * (0.88 + 0.12 * Math.sin(TAU * p));
+      const ox = W * 0.9;
+      const oy = H * 0.07;
+      ctx.globalCompositeOperation = 'screen';
+      glow(ox, oy, W * 0.95, '255,215,150', 0.75 * amount);
+      for (let i = 0; i < 9; i++) {
+        const angle = (i / 9) * TAU + 0.22 * Math.sin(TAU * p) + 0.3 * rand(i, 2);
+        const length = H * (0.55 + 0.3 * rand(i, 1));
+        streak(ox + Math.cos(angle) * length, oy + Math.sin(angle) * length, ox, oy, 7, '255,220,160', 0.3 * amount);
+      }
+      [[0.32, 13, '255,200,130', 0.28], [0.55, 6, '190,255,200', 0.38], [0.78, 24, '140,190,255', 0.17],
+        [1.05, 10, '255,150,170', 0.3], [1.3, 37, '255,210,140', 0.11]].forEach(([at, r, rgb, alpha]) => {
+        const s = at + 0.03 * Math.sin(TAU * p);
+        dot(ox + (W * 0.35 - ox) * s, oy + (H * 0.72 - oy) * s, r, `rgb(${rgb})`, alpha * amount);
+      });
+    },
+    slash(t, p, k) {
+      const total = Math.min(5, Math.max(1, Math.round(2 * k)));
+      const power = Math.min(1, 0.65 + 0.35 * k);
+      const ease = (v) => 1 - (1 - clamp(v, 0, 1)) ** 3;
+      for (let i = 0; i < total; i++) {
+        const u = (p - (i + 0.2 + 0.25 * rand(i, 1)) / total) / Math.min(0.5 / total, 0.65 / loopSeconds);
+        if (u <= 0 || u >= 1) continue;
+        const tilt = ((25 + 27 * rand(i, 2)) * Math.PI) / 180;
+        const dx = Math.cos(tilt) * (i % 2 ? -1 : 1) * W * 0.72;
+        const dy = Math.sin(tilt) * W * 0.72;
+        const cx = (0.4 + 0.2 * rand(i, 3)) * W;
+        const cy = (0.32 + 0.36 * rand(i, 4)) * H;
+        const at = (s) => [cx - dx + 2 * dx * s, cy - dy + 2 * dy * s];
+        const [hx, hy] = at(ease(u / 0.28));
+        const [tx, ty] = at(ease((u - 0.22) / 0.75));
+        const fade = Math.min(1, u * 12) * (1 - Math.max(0, (u - 0.35) / 0.65)) * power;
+        ctx.globalAlpha = 0.16 * power * Math.max(0, 1 - Math.abs(u - 0.2) / 0.2);
+        ctx.fillStyle = '#fff';
+        ctx.fillRect(0, 0, W, H);
+        streak(tx, ty, hx, hy, 14, '90,170,255', fade * 0.7);
+        streak(tx, ty, hx, hy, 4, '240,250,255', fade);
+        const after = u - 0.18;
+        if (after <= 0) continue;
+        each(18, k, (j) => {
+          const [ox, oy] = at(0.15 + 0.7 * rand(j, i + 5));
+          const spread = (rand(j, i + 9) * 2 - 1) * after * 0.3 * W;
+          dot(ox - Math.sin(tilt) * spread, oy + Math.cos(tilt) * spread * (i % 2 ? -1 : 1) + 0.12 * H * after ** 2,
+            0.8 + rand(j, 3) * 1.4, '#ffe6be', power * (1 - u));
+        });
+      }
+    },
+    blood(t, p, k) {
+      const opacity = Math.min(1, 0.75 * k);
+      const g = ctx.createLinearGradient(0, H * 0.42, 0, H);
+      g.addColorStop(0, 'rgba(138,6,22,0)');
+      g.addColorStop(1, `rgba(138,6,22,${0.6 * opacity})`);
+      ctx.globalAlpha = 1;
+      ctx.fillStyle = g;
+      ctx.fillRect(0, H * 0.42, W, H * 0.58);
+      each(9, 1, (i) => glow(wrap(rand(i, 1) + (i % 2 ? p : -p)) * W * 1.4 - W * 0.2,
+        H * (0.82 + rand(i, 2) * 0.2), 60 + rand(i, 3) * 55, '140,4,24', 0.6 * opacity));
+      each(40, k, (i) => {
+        const progress = wrap(rand(i, 4) + p);
+        const x = (rand(i, 5) + 0.03 * Math.sin(TAU * (p + rand(i, 6) + progress))) * W;
+        const y = (1.05 - progress * 0.72) * H;
+        const life = Math.min(1, progress * 5) * (1 - progress) ** 0.8;
+        glow(x, y, 7, '190,0,20', life * 0.7);
+        dot(x, y, 1 + rand(i, 7) * 1.6, '#ff283c', life);
+      });
+    },
+    glitch(t, p, k, source) {
+      const span = Math.min(0.1, 0.34 / loopSeconds);
+      [[0.22, span], [0.66, span * 0.7]].forEach(([start, length], w) => {
+        const u = (p - start) / length;
+        if (u < 0 || u >= 1) return;
+        const step = Math.floor(u * length * loopSeconds * 16) + w * 8;
+        const shift = (rand(step, 1) > 0.5 ? 1 : -1) * (0.5 + 0.5 * rand(step, 2)) * 0.022 * W * Math.min(2.5, k);
+        ctx.globalCompositeOperation = 'screen';
+        ctx.globalAlpha = Math.min(0.35, 0.18 * k);
+        ctx.fillStyle = '#ff0040';
+        ctx.fillRect(shift, 0, W, H);
+        ctx.fillStyle = '#00d0ff';
+        ctx.fillRect(-shift - W, 0, W + Math.abs(shift) * 2, H);
+        ctx.globalCompositeOperation = 'source-over';
+        ctx.globalAlpha = 1;
+        each(6, k, (i) => { // 원본 화면 조각을 옆으로 밀어 그림
+          const y = rand(step, i + 3) * H;
+          const height = (0.01 + 0.06 * rand(step, i + 20)) * H;
+          source?.(ctx, y, Math.min(height, H - y), (rand(step, i + 40) * 2 - 1) * 0.08 * W * Math.min(2, k));
+          ctx.fillStyle = 'rgba(255,255,255,0.5)';
+          ctx.fillRect(0, rand(step, i + 60) * H, W, 1);
+        });
+        ctx.fillStyle = `rgba(0,0,0,${Math.min(0.45, 0.22 * k)})`;
+        for (let y = 0; y < H; y += 3) ctx.fillRect(0, y, W, 1);
+      });
+    },
   };
   // motion.py 와 같은 합성 순서
-  const ORDER = ['glow', 'mist', 'sweep', 'aura', 'snow', 'petals', 'embers', 'sparkle', 'rain', 'bokeh', 'lightning', 'droplets'];
+  const ORDER = ['glow', 'mist', 'blood', 'sweep', 'lensflare', 'aura', 'snow', 'petals', 'leaves', 'feathers', 'embers',
+    'fireflies', 'starlight', 'sparkle', 'rain', 'bokeh', 'lightning', 'slash', 'droplets', 'glitch'];
 
-  function paintEffects(target, selected, intensity, seconds, now) {
-    ctx = target;
+  // 효과 영역: 경계를 흐린 마스크를 영역이 바뀔 때만 다시 만듦
+  const layer = document.createElement('canvas');
+  const mask = document.createElement('canvas');
+  layer.width = mask.width = W;
+  layer.height = mask.height = H;
+  const layerCtx = layer.getContext('2d');
+  const maskCtx = mask.getContext('2d');
+  let maskKey = '';
+  function buildMask({ x, y, w, h }) {
+    const key = `${x},${y},${w},${h}`;
+    if (key === maskKey) return;
+    maskKey = key;
+    const sigma = Math.min(W * 0.06, Math.max(1.5, Math.min(w * W, h * H) * 0.035));
+    const bleed = (edge) => (edge ? sigma * 3 : 0); // 화면 끝에 닿은 변은 흐려지지 않게 바깥까지 채움
+    const left = x * W - bleed(x < 0.005);
+    const top = y * H - bleed(y < 0.005);
+    maskCtx.clearRect(0, 0, W, H);
+    maskCtx.filter = `blur(${sigma}px)`;
+    maskCtx.fillRect(left, top, (x + w) * W + bleed(x + w > 0.995) - left, (y + h) * H + bleed(y + h > 0.995) - top);
+  }
+
+  // fx: { effects, intensity, effectStrengths, effectRegion }, source: 글리치용 원본 조각 그리기 함수
+  function paintEffects(target, fx, seconds, now, source) {
+    const region = fx.effectRegion;
+    ctx = region ? layerCtx : target;
     loopSeconds = seconds;
     const t = (now / 1000) % seconds;
     const p = t / seconds;
-    ctx.clearRect(0, 0, W, H);
+    target.clearRect(0, 0, W, H);
+    if (region) ctx.clearRect(0, 0, W, H);
     for (const name of ORDER) {
-      if (!selected.includes(name)) continue;
+      if (!fx.effects.includes(name)) continue;
       ctx.save();
-      EFFECT_DRAW[name](t, p, AMOUNT[intensity]);
+      EFFECT_DRAW[name](t, p, AMOUNT[fx.intensity] * (fx.effectStrengths[name] ?? 1), source);
       ctx.restore();
     }
+    if (!region) return;
+    buildMask(region);
+    layerCtx.save();
+    layerCtx.globalAlpha = 1;
+    layerCtx.globalCompositeOperation = 'destination-in';
+    layerCtx.drawImage(mask, 0, 0);
+    layerCtx.restore();
+    target.drawImage(layer, 0, 0);
   }
 
   // 크롭 영역 area 를 zoom/pan/tilt 로 그림
@@ -320,25 +542,81 @@ $('videoFxReset').addEventListener('click', (e) => {
       }
     }
 
-    paintEffects(imageCtx, selectedEffects(), $('intensity').value, seconds, now);
+    paintEffects(imageCtx, {
+      effects: selectedEffects(),
+      intensity: $('intensity').value,
+      effectStrengths: effectStrengthValues($('effects')),
+      effectRegion: imageRegion.value(),
+    }, seconds, now, (c, y, height, dx) => c.drawImage(base, 0, y, W, height, dx, y, W, height));
   }
 
-  // ---------- 영상 탭 미리보기: 효과를 1개 이상 고른 동안만 동작 ----------
+  // ---------- 영상 탭 미리보기: 효과를 고르거나 카메라 모션을 켠 동안만 동작 ----------
+  // 카메라 모션 → 영상 요소의 CSS 변형. 크롭 상자는 고정하고 그 안의 화면이 완성본처럼 움직임 (motion.py VideoCamera)
+  function videoPose(motion, p) {
+    const zoom = ZOOM[motion] || 1;
+    const pose = { zoom, pan: 0, tilt: 0, angle: 0 };
+    const sin = (n) => Math.sin(n * TAU * p);
+    const cos = (n) => Math.cos(n * TAU * p);
+    if (motion === 'breath') pose.zoom = 1 + ((zoom - 1) * (1 - cos(1))) / 2;
+    else if (motion === 'pan') pose.pan = sin(1);
+    else if (motion === 'float') Object.assign(pose, { pan: 0.45 * sin(1), tilt: 0.8 * cos(1) });
+    else if (motion === 'tilt') pose.tilt = sin(1);
+    else if (motion === 'orbit') Object.assign(pose, { pan: 0.75 * sin(1), tilt: 0.75 * cos(1) });
+    else if (motion === 'sway') Object.assign(pose, { pan: 0.25 * sin(1), angle: 1.8 * sin(1) });
+    else if (motion === 'shake') {
+      pose.pan = 0.35 * sin(5) + 0.25 * sin(11) + 0.15 * cos(17);
+      pose.tilt = 0.35 * cos(7) + 0.25 * sin(13) + 0.15 * sin(19);
+      pose.angle = 0.7 * sin(9);
+    } else if (motion === 'heartbeat') {
+      pose.zoom = 1 + 0.08 * (Math.exp(-(((p - 0.18) / 0.045) ** 2)) + 0.75 * Math.exp(-(((p - 0.34) / 0.055) ** 2)));
+    } else if (motion === 'zoomin' || motion === 'zoomout') {
+      const rise = p < 0.75 ? p / 0.75 : (1 - p) / 0.25;
+      const progress = (1 - Math.cos(Math.PI * rise)) / 2;
+      pose.zoom = 1 + 0.12 * (motion === 'zoomout' ? 1 - progress : progress);
+    }
+    return pose;
+  }
+
+  function moveVideo(motion, p) {
+    if (motion === 'none' || stage.classList.contains('dragging')) {
+      video.style.transform = '';
+      return;
+    }
+    const { zoom, pan, tilt, angle } = videoPose(motion, p);
+    const scale = stage.clientWidth / meta.width;
+    const w = crop.w * scale;
+    const h = crop.h * scale;
+    video.style.transformOrigin = `${(crop.x + crop.w / 2) * scale}px ${(crop.y + crop.h / 2) * scale}px`;
+    video.style.transform = `rotate(${-angle}deg) scale(${zoom}) `
+      + `translate(${(-(w - w / zoom) * pan) / 2}px, ${(-(h - h / zoom) * tilt) / 2}px)`;
+  }
+
+  // 글리치 조각: 지금 보이는 영상의 크롭 영역에서 가져옴
+  function videoSlice(c, y, height, dx) {
+    if (!video.videoWidth) return;
+    const k = video.videoWidth / meta.width;
+    c.drawImage(video, crop.x * k, (crop.y + (y / H) * crop.h) * k, crop.w * k, (height / H) * crop.h * k, dx, y, W, height);
+  }
+
   let videoRafId = null;
   function videoFrame(now) {
     videoRafId = requestAnimationFrame(videoFrame);
     if ($('videoTab').hidden || !meta) return;
-    const { effects, intensity } = videoFxValues();
-    paintEffects(videoCtx, effects, intensity, Math.max(0.1, end - start), now);
+    const fx = videoFxValues();
+    const seconds = Math.max(0.1, end - start);
+    moveVideo(fx.motion, ((now / 1000) % seconds) / seconds);
+    paintEffects(videoCtx, fx, seconds, now, videoSlice);
   }
   function syncVideoPreview() {
-    const on = !$('videoTab').hidden && videoFxValues().effects.length > 0;
-    videoFx.hidden = !on;
+    const { motion, effects } = videoFxValues();
+    const on = !$('videoTab').hidden && (effects.length > 0 || motion !== 'none');
+    videoFx.hidden = !on || !effects.length;
     if (on && videoRafId === null) videoRafId = requestAnimationFrame(videoFrame);
     if (!on && videoRafId !== null) {
       cancelAnimationFrame(videoRafId);
       videoRafId = null;
     }
+    if (!on || motion === 'none') video.style.transform = '';
   }
   $('tabVideo')?.addEventListener('click', syncVideoPreview);
   $('tabImage')?.addEventListener('click', syncVideoPreview);
@@ -373,6 +651,7 @@ $('videoFxReset').addEventListener('click', (e) => {
 
   // 효과·장르 프리셋·카메라 모션·강도·전환 방식을 고르면 버튼 누를 필요 없이 즉시 실시간 미리보기 시작
   $('effects')?.addEventListener('change', autoStartPreview);
+  $('imageFxRegion').addEventListener('change', autoStartPreview);
   $('genrePresets')?.addEventListener('click', (e) => {
     if (e.target.closest('button[data-genre]')) autoStartPreview();
   });

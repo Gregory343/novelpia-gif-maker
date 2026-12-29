@@ -111,6 +111,7 @@ function renderImageCrop() {
   if (!imgMeta) return;
   const r = Math.round;
   drawBox($('imageCropBox'), imgCrop, imgMeta);
+  imageRegion.render();
   $('imageCropInfo').textContent = `크롭: X ${r(imgCrop.x)}, Y ${r(imgCrop.y)}, 크기 ${r(imgCrop.w)}×${r(imgCrop.h)}`;
   updateMotionCompat(); // '원본 해상도' 안내는 크롭 크기에 따라 달라짐
 }
@@ -133,7 +134,11 @@ $('imageCenterBtn').addEventListener('click', () => {
 $('imageMaxBtn').addEventListener('click', () => { imgCrop = largestCrop(0, imgMeta); renderImageCrop(); });
 
 // ---------- 옵션 & 사양 안내 ----------
-const selectedEffects = () => [...$('effects').querySelectorAll('input:checked')].map((el) => el.value);
+const selectedEffects = () => checkedEffects($('effects'));
+const imageRegion = createFxRegion({
+  toggle: $('imageFxRegion'), reset: $('imageFxRegionReset'), box: $('imageFxRegionBox'),
+  getCrop: () => imgCrop, view: { media: () => imgMeta, stage: imageStage },
+});
 const duration = () => Number($('durationNum').value);
 
 function updateMotionCompat() {
@@ -175,7 +180,16 @@ const MOTION_LABELS = {
   tilt: '상하 틸트', orbit: '원형 패닝', sway: '시네마틱 기울기', shake: '임팩트 진동', heartbeat: '심장 박동 줌',
 };
 const TRANSITION_LABELS = { crossfade: '부드러운 페이드', dissolve_hold: '유지 후 전환' };
-const EFFECT_LABELS = { sparkle: '✨ 스파클', snow: '❄️ 눈', petals: '🌸 벚꽃', embers: '🔥 불씨', sweep: '🌟 빛줄기', rain: '🌧️ 비', lightning: '⚡ 번개', mist: '🌫️ 안개', aura: '🔮 마력 오라', glow: '✨ 글로우', bokeh: '🫧 보케', droplets: '💧 물방울' };
+const EFFECT_LABELS = { sparkle: '✨ 스파클', snow: '❄️ 눈', petals: '🌸 벚꽃', embers: '🔥 불씨', sweep: '🌟 빛줄기', rain: '🌧️ 비', lightning: '⚡ 번개', mist: '🌫️ 안개', aura: '🔮 마력 오라', glow: '✨ 글로우', bokeh: '🫧 보케', droplets: '💧 물방울', fireflies: '🪲 반딧불이', feathers: '🪶 깃털', leaves: '🍁 단풍·낙엽', starlight: '🌠 유성·별빛', lensflare: '☀️ 햇살·렌즈 플레어', slash: '⚔️ 검기 섬광', blood: '🩸 붉은 안개·혈기', glitch: '📺 글리치' };
+// 결과 화면의 효과 목록: 개별 강도를 바꾼 효과는 배율을, 영역을 지정했으면 그 사실을 함께 표시
+function effectSummary({ effects, effectStrengths = {}, effectRegion }) {
+  if (!effects.length) return '없음';
+  const names = effects.map((e) => {
+    const amount = effectStrengths[e] ?? 1;
+    return amount === 1 ? EFFECT_LABELS[e] : `${EFFECT_LABELS[e]} ${amount.toFixed(1)}×`;
+  });
+  return names.join(', ') + (effectRegion ? ' (지정 영역만)' : '');
+}
 
 $('motionBtn').addEventListener('click', async () => {
   if (!imgMeta || busy) return;
@@ -198,6 +212,8 @@ $('motionBtn').addEventListener('click', async () => {
         motion: $('motionType').value,
         effects: selectedEffects(),
         intensity: $('intensity').value,
+        effectStrengths: effectStrengthValues($('effects')),
+        effectRegion: imageRegion.value(),
         size: $('motionSize').value,
         format: $('motionFormat').value,
         fps: Number($('motionFps').value),
@@ -227,7 +243,7 @@ function showMotionResult(data) {
     ['길이', `${data.duration}초 (무한 반복용)`],
     ['모션', MOTION_LABELS[data.motion]],
     ...(data.transition ? [['전환', `시작 ↔ 끝 · ${TRANSITION_LABELS[data.transition]}`]] : []),
-    ['효과', data.effects.map((e) => EFFECT_LABELS[e]).join(', ') || '없음'],
+    ['효과', effectSummary(data)],
     ['설정', isVideo ? `MP4 · ${data.fps}FPS` : `${data.settings.fps}FPS · ${data.settings.colors}색 · 디더링 ${data.settings.dither}`],
     ...(isVideo ? [] : [['자동 압축', compressionText(data)]]),
     ['꾸미기', decorationText(data)],

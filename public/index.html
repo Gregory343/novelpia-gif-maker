@@ -81,6 +81,7 @@
               <canvas class="preview-overlay" width="800" height="1200"></canvas>
               <i data-h="nw"></i><i data-h="ne"></i><i data-h="sw"></i><i data-h="se"></i>
             </div>
+            <div id="videoFxRegionBox" class="box fx-region-box" hidden><span>효과 영역</span><i data-h="nw"></i><i data-h="ne"></i><i data-h="sw"></i><i data-h="se"></i></div>
           </div>
         </div>
 
@@ -161,7 +162,7 @@
         </div>
       </div>
       <div id="v-style" class="column subpanel" role="tabpanel" hidden>
-        <details id="videoFx" class="panel">
+        <details id="videoFx" class="panel" open>
           <summary>✨ 모션 · 이펙트 <span id="videoFxBadge" class="fx-badge" role="status" hidden></span> <button id="videoFxReset" type="button" hidden>초기화</button></summary>
           <h2>장르별 원클릭 연출 (10종)</h2>
           <div class="row presets" id="videoGenrePresets">
@@ -205,6 +206,14 @@
             <label class="check"><input type="checkbox" value="glow"> ✨ 글로우 맥동</label>
             <label class="check"><input type="checkbox" value="bokeh"> 🫧 보케 (빛망울)</label>
             <label class="check"><input type="checkbox" value="droplets"> 💧 물방울 맺힘</label>
+            <label class="check"><input type="checkbox" value="fireflies"> 🪲 반딧불이</label>
+            <label class="check"><input type="checkbox" value="feathers"> 🪶 깃털 날리기</label>
+            <label class="check"><input type="checkbox" value="leaves"> 🍁 단풍 · 낙엽</label>
+            <label class="check"><input type="checkbox" value="starlight"> 🌠 유성 · 별빛</label>
+            <label class="check"><input type="checkbox" value="lensflare"> ☀️ 햇살 · 렌즈 플레어</label>
+            <label class="check"><input type="checkbox" value="slash"> ⚔️ 검기 · 참격 섬광</label>
+            <label class="check"><input type="checkbox" value="blood"> 🩸 붉은 안개 · 혈기</label>
+            <label class="check"><input type="checkbox" value="glitch"> 📺 글리치 · 시공간 왜곡</label>
           </fieldset>
           <label>효과 강도
             <select id="videoIntensity">
@@ -213,7 +222,12 @@
               <option value="high">강함</option>
             </select>
           </label>
-          <p class="hint">왼쪽 미리보기에는 파티클 · 이펙트만 흉내 내어 보여 줍니다. 카메라 모션은 완성본에 적용됩니다.</p>
+          <div class="row fx-region-row">
+            <label class="check"><input id="videoFxRegion" type="checkbox"> 🎯 효과 영역 지정 (특정 영역에만 적용)</label>
+            <button id="videoFxRegionReset" type="button" hidden>영역 초기화</button>
+          </div>
+          <p class="hint">최종 강도 = 전체 효과 강도 × 효과별 슬라이더. 영역을 켜면 왼쪽 청록색 상자 안에만 효과가 적용됩니다.</p>
+          <p class="hint">왼쪽 미리보기에 카메라 모션 · 이펙트가 실시간으로 표시됩니다 (흉내 낸 화면이라 완성본과 조금 다를 수 있습니다).</p>
         </details>
         <div id="videoToolsSlot" class="column">
         <div id="styleTools" class="column">
@@ -318,7 +332,7 @@
           <label>목표 용량 자동 맞춤
             <select id="targetMB">
               <option value="5" selected>5MB 이하 (노벨피아 규격)</option>
-              <option value="10">10MB 이하</option>
+              <option value="20">20MB 이하</option>
               <option value="0">없음</option>
             </select>
           </label>
@@ -363,6 +377,7 @@
               <canvas class="preview-overlay" width="800" height="1200"></canvas>
               <i data-h="nw"></i><i data-h="ne"></i><i data-h="sw"></i><i data-h="se"></i>
             </div>
+            <div id="imageFxRegionBox" class="box fx-region-box" hidden><span>효과 영역</span><i data-h="nw"></i><i data-h="ne"></i><i data-h="sw"></i><i data-h="se"></i></div>
           </div>
         </div>
         <div class="row">
@@ -440,6 +455,14 @@
             <label class="check"><input type="checkbox" value="glow"> ✨ 글로우 맥동</label>
             <label class="check"><input type="checkbox" value="bokeh"> 🫧 보케 (빛망울)</label>
             <label class="check"><input type="checkbox" value="droplets"> 💧 물방울 맺힘</label>
+            <label class="check"><input type="checkbox" value="fireflies"> 🪲 반딧불이</label>
+            <label class="check"><input type="checkbox" value="feathers"> 🪶 깃털 날리기</label>
+            <label class="check"><input type="checkbox" value="leaves"> 🍁 단풍 · 낙엽</label>
+            <label class="check"><input type="checkbox" value="starlight"> 🌠 유성 · 별빛</label>
+            <label class="check"><input type="checkbox" value="lensflare"> ☀️ 햇살 · 렌즈 플레어</label>
+            <label class="check"><input type="checkbox" value="slash"> ⚔️ 검기 · 참격 섬광</label>
+            <label class="check"><input type="checkbox" value="blood"> 🩸 붉은 안개 · 혈기</label>
+            <label class="check"><input type="checkbox" value="glitch"> 📺 글리치 · 시공간 왜곡</label>
           </fieldset>
           <label>효과 강도
             <select id="intensity">
@@ -448,6 +471,11 @@
               <option value="high">강함</option>
             </select>
           </label>
+          <div class="row fx-region-row">
+            <label class="check"><input id="imageFxRegion" type="checkbox"> 🎯 효과 영역 지정 (특정 영역에만 적용)</label>
+            <button id="imageFxRegionReset" type="button" hidden>영역 초기화</button>
+          </div>
+          <p class="hint">최종 강도 = 전체 효과 강도 × 효과별 슬라이더. 영역을 켜면 왼쪽 청록색 상자 안에만 효과가 적용됩니다.</p>
         </div>
       </div>
       <div id="i-style" class="column subpanel" role="tabpanel" hidden>
@@ -479,7 +507,7 @@
           <label>목표 용량 자동 맞춤 (GIF)
             <select id="motionTargetMB">
               <option value="5" selected>5MB 이하 (노벨피아 규격)</option>
-              <option value="10">10MB 이하</option>
+              <option value="20">20MB 이하</option>
               <option value="0">없음</option>
             </select>
           </label>
