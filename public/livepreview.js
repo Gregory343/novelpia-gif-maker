@@ -605,7 +605,9 @@ $('videoFxReset').addEventListener('click', (e) => {
   }
 
   function moveVideo(motion, p, strength) {
-    if (motion === 'none' || stage.classList.contains('dragging')) {
+    // '워터마크 · 구간' 서브 탭에서는 워터마크/크롭 상자를 원본 위치에 정확히 맞출 수 있게 카메라 모션 미리보기를 잠시 멈춤
+    const editingWm = $('v-cut') && !$('v-cut').hidden;
+    if (motion === 'none' || editingWm || stage.classList.contains('dragging')) {
       video.style.transform = '';
       return;
     }
