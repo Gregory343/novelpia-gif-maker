@@ -1,6 +1,6 @@
 {
   "name": "novelpia-gif-maker",
-  "version": "1.8.0",
+  "version": "1.8.1",
   "description": "노벨GIF - 노벨피아 표지용 움직이는 GIF를 만드는 로컬 웹 앱",
   "main": "server.js",
   "private": true,

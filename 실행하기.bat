@@ -29,13 +29,13 @@ set "MISSING_FFMPEG=0"
 set "MISSING_PYTHON=0"
 set "MISSING_LIST="
 
-where node >nul 2>nul
+node -v >nul 2>nul
 if errorlevel 1 set "MISSING_NODE=1" & set "MISSING_LIST=%MISSING_LIST% Node.js"
-where ffmpeg >nul 2>nul
+ffmpeg -version >nul 2>nul
 if errorlevel 1 set "MISSING_FFMPEG=1" & set "MISSING_LIST=%MISSING_LIST% FFmpeg"
-where ffprobe >nul 2>nul
+ffprobe -version >nul 2>nul
 if errorlevel 1 if "%MISSING_FFMPEG%"=="0" set "MISSING_FFMPEG=1" & set "MISSING_LIST=%MISSING_LIST% FFmpeg"
-where python >nul 2>nul
+python --version >nul 2>nul
 if errorlevel 1 set "MISSING_PYTHON=1" & set "MISSING_LIST=%MISSING_LIST% Python"
 
 if "%MISSING_LIST%"=="" goto check_node_pkg
@@ -43,12 +43,8 @@ if "%MISSING_LIST%"=="" goto check_node_pkg
 echo.
 echo [안내] 다음 필수 프로그램이 설치되어 있지 않습니다:%MISSING_LIST%
 where winget >nul 2>nul
-if errorlevel 1 (
-  echo [오류] Windows 자동 설치 도구(winget)를 찾을 수 없습니다.
-  echo README.md 를 참고해 필요한 프로그램을 설치한 뒤 다시 실행해 주세요.
-  pause
-  exit /b 1
-)
+if errorlevel 1 goto no_winget
+
 set "ANS_SYS="
 set /p "ANS_SYS=자동으로 다운로드하여 설치할까요? (Y/N): "
 if /i not "%ANS_SYS%"=="Y" goto sys_cancelled
@@ -73,6 +69,12 @@ echo  [실행하기.bat] 을 한 번 더 더블클릭해 주세요.
 echo ========================================================
 pause
 exit /b 0
+
+:no_winget
+echo [오류] Windows 자동 설치 도구(winget)를 찾을 수 없습니다.
+echo README.md 를 참고해 필요한 프로그램을 설치한 뒤 다시 실행해 주세요.
+pause
+exit /b 1
 
 :check_node_pkg
 node -e "require('express');require('multer')" >nul 2>nul
