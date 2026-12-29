@@ -172,10 +172,15 @@ echo ok > "%SETUP_MARK%"
 rem 이미 켜져 있는 이전 버전 노벨GIF 가 있으면 안전하게 종료 후 재시작
 powershell -NoProfile -Command "try { $h = Invoke-RestMethod -Uri 'http://127.0.0.1:3456/api/health' -TimeoutSec 1; if ($h.app -eq 'novelpia-gif-maker') { Get-NetTCPConnection -LocalPort 3456 -State Listen -ErrorAction SilentlyContinue | ForEach-Object { Stop-Process -Id $_.OwningProcess -Force -ErrorAction SilentlyContinue }; Start-Sleep -Milliseconds 400 } } catch {}" >nul 2>nul
 set OPEN_BROWSER=1
-node "%APP_DIR%\server.js"
-if errorlevel 1 if not exist "%APP_DIR%\node_modules\express" if exist "%SETUP_MARK%" del /f /q "%SETUP_MARK%" >nul 2>nul
-pause
-exit /b
+rem 괄호 블록은 cmd 가 통째로 읽어 두므로, 실행 중 업데이트로 이 파일이 바뀌어도 안전합니다.
+rem 종료 코드 75 = 자동 업데이트 후 새 창에서 다시 실행되었으므로 이 창은 닫음
+(
+  node "%APP_DIR%\server.js"
+  if errorlevel 75 if not errorlevel 76 exit /b 0
+  if errorlevel 1 if not exist "%APP_DIR%\node_modules\express" if exist "%SETUP_MARK%" del /f /q "%SETUP_MARK%" >nul 2>nul
+  pause
+  exit /b
+)
 
 :cd_failed
 echo [오류] 프로그램 폴더로 이동할 수 없습니다: %APP_DIR%

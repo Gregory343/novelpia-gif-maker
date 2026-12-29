@@ -10,9 +10,26 @@
 <body>
   <header>
     <h1 class="brand"><img src="logo.svg" alt="" width="34" height="34">노벨GIF</h1>
+    <div class="version-area">
+      <span id="versionBadge" class="version-badge" hidden></span>
+      <button id="updateCheckBtn" type="button">업데이트 확인</button>
+      <span id="updateStatus" role="status"></span>
+    </div>
     <span>AI 영상 · 이미지 → 움직이는 표지</span>
     <span id="systemInfo" class="system" role="status">PC 사양 확인 중…</span>
   </header>
+
+  <section id="updateBanner" class="update-banner" aria-label="업데이트 알림" hidden>
+    <div class="row">
+      <strong id="updateTitle"></strong>
+      <button id="updateNotesBtn" type="button" aria-expanded="false" aria-controls="updateNotes">📋 업데이트 내역</button>
+      <button id="updateApplyBtn" type="button" class="primary" hidden>⚡ 지금 자동 업데이트</button>
+      <span id="updateLocalOnly" class="hint" hidden>업데이트는 PC에서 직접 실행해 주세요</span>
+      <button id="updateCloseBtn" type="button" class="update-close" aria-label="업데이트 알림 닫기">×</button>
+    </div>
+    <p id="updateProgress" role="status"></p>
+    <div id="updateNotes" class="update-notes" hidden></div>
+  </section>
 
   <div id="remoteInfo" class="remote-info" hidden></div>
 

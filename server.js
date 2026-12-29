@@ -9,6 +9,7 @@ const crypto = require('crypto');
 const net = require('net');
 const { spawn, execFile } = require('child_process');
 
+const CURRENT_VERSION = require('./package.json').version;
 const PORT = Number(process.env.PORT) || 3456;
 // 기본은 내 PC 에서만 접속 가능. ALLOW_REMOTE=1 이면 같은 사설망 / Tailscale 기기도 접속 가능
 const ALLOW_REMOTE = process.env.ALLOW_REMOTE === '1';
@@ -707,6 +708,23 @@ app.use((req, res, next) => {
 app.use(express.json({ limit: '100kb' }));
 app.use(express.static(path.join(ROOT, 'public')));
 
+// 변환 중에는 업데이트(재시작)를 막고, 업데이트 중에는 새 변환을 거절
+let activeJobs = 0;
+app.use(['/api/convert', '/api/motion'], (req, res, next) => {
+  if (updating) return res.status(503).json({ error: '업데이트가 진행 중입니다. 잠시 후 다시 시도해 주세요.' });
+  activeJobs++;
+  let done = false;
+  const release = () => {
+    if (!done) {
+      done = true;
+      activeJobs = Math.max(0, activeJobs - 1);
+    }
+  };
+  res.once('finish', release);
+  res.once('close', release);
+  next();
+});
+
 const upload = multer({
   storage: multer.diskStorage({
     destination: (req, file, cb) => cb(null, UPLOAD_DIR),
@@ -720,11 +738,17 @@ const upload = multer({
   },
 });
 
+// 재시작 대기 폴링용 초경량 즉시 응답 (Python 환경 검사 대기 없이 즉시 반환)
+app.get('/api/ping', (req, res) => {
+  res.json({ ok: true, app: 'novelpia-gif-maker', version: CURRENT_VERSION });
+});
+
 app.get('/api/health', async (req, res) => {
   const [py, gpu] = await Promise.all([pythonInfo, gpuInfo]);
   res.json({
     ok: true,
     app: 'novelpia-gif-maker',
+    version: CURRENT_VERSION,
     cpuCores: os.cpus().length,
     ramGB: Math.round((os.totalmem() / 1024 ** 3) * 10) / 10,
     gpu,
@@ -1197,6 +1221,253 @@ app.post('/api/open-output', (req, res) => {
       res.status(500).json({ error: '탐색기를 실행할 수 없습니다.' });
     }
   });
+});
+
+// ---------- 자동 업데이트 ----------
+const GITHUB_REPO = 'Gregory343/novelpia-gif-maker';
+const RAW_BASE = `https://raw.githubusercontent.com/${GITHUB_REPO}/main`;
+const ZIP_URL = `https://github.com/${GITHUB_REPO}/archive/refs/heads/main.zip`;
+const ZIP_HOSTS = ['github.com', 'codeload.github.com', 'objects.githubusercontent.com'];
+const MAX_ZIP = 50 * 1024 * 1024;
+const CHECK_CACHE_MS = 10 * 60 * 1000;
+const RESTART_EXIT_CODE = 75; // 실행하기.bat 이 이 코드를 받으면 이전 창을 조용히 닫음
+const UPDATER_SCRIPT = path.join(ROOT, 'updater.py');
+let checkCache = null; // { time, latest, changelog }
+let updating = false;
+
+function parseVersion(v) {
+  const m = /^v?(\d+)\.(\d+)\.(\d+)/.exec(String(v));
+  return m ? m.slice(1).map(Number) : null;
+}
+
+// a 가 b 보다 새로우면 양수
+function compareVersions(a, b) {
+  const x = parseVersion(a);
+  const y = parseVersion(b);
+  if (!x || !y) return 0;
+  return x[0] - y[0] || x[1] - y[1] || x[2] - y[2];
+}
+
+// CHANGELOG 에서 현재 버전보다 새로운 섹션들(없으면 최신 버전 섹션)만 추림
+function extractNotes(changelog, latest) {
+  const sections = changelog.replace(/\r\n/g, '\n').split(/^(?=## )/m)
+    .map((text) => ({ version: /^## +v?(\d+\.\d+\.\d+)/.exec(text)?.[1], text: text.trim() }))
+    .filter((s) => s.version && compareVersions(s.version, latest) <= 0);
+  let picked = sections.filter((s) => compareVersions(s.version, CURRENT_VERSION) > 0);
+  if (!picked.length) picked = sections.filter((s) => s.version === latest);
+  return picked.map((s) => s.text).join('\n\n').slice(0, 20000);
+}
+
+const MAX_RAW_TEXT = 2 * 1024 * 1024;
+async function fetchRaw(name) {
+  const res = await fetch(`${RAW_BASE}/${name}`, { signal: AbortSignal.timeout(8000), redirect: 'error' });
+  if (!res.ok) throw new Error(`${name}: HTTP ${res.status}`);
+  const len = Number(res.headers.get('content-length') || 0);
+  if (len > MAX_RAW_TEXT) throw new Error(`${name}: 응답 크기 초과`);
+  const text = await res.text();
+  if (Buffer.byteLength(text, 'utf8') > MAX_RAW_TEXT) throw new Error(`${name}: 응답 크기 초과`);
+  return text;
+}
+
+app.get('/api/update/check', async (req, res) => {
+  const isLocal = isLocalClient(req);
+  const base = { currentVersion: CURRENT_VERSION, canUpdate: isLocal };
+  try {
+    // 원격 클라이언트는 캐시 강제 우회(?force=1) 불가
+    const force = isLocal && req.query.force === '1';
+    if (force || !checkCache || Date.now() - checkCache.time > CHECK_CACHE_MS) {
+      const latest = JSON.parse((await fetchRaw('package.json')).replace(/^\uFEFF/, '')).version;
+      if (!parseVersion(latest)) throw new Error('원격 버전 형식 오류');
+      checkCache = { time: Date.now(), latest, changelog: null };
+    }
+    const cache = checkCache;
+    const hasUpdate = compareVersions(cache.latest, CURRENT_VERSION) > 0;
+    let notes = '';
+    if (hasUpdate || req.query.notes === '1') {
+      // 변경 내역을 못 받아도 새 버전 알림은 유지
+      cache.changelog ??= await fetchRaw('CHANGELOG.md').catch(() => null);
+      if (cache.changelog) notes = extractNotes(cache.changelog, cache.latest);
+    }
+    res.json({ ...base, checked: true, latestVersion: cache.latest, hasUpdate, notes });
+  } catch (err) {
+    console.error(`업데이트 확인 실패: ${err.message}`);
+    res.json({ ...base, checked: false, hasUpdate: false, error: '업데이트 서버에 연결할 수 없습니다.' });
+  }
+});
+
+// 사용자에게 그대로 보여줄 수 있는 업데이트 오류
+const updateError = (message, status = 500) => Object.assign(new Error(message), { status, expose: true });
+
+function run(command, args, options = {}) {
+  return new Promise((resolve, reject) => {
+    execFile(command, args, { cwd: ROOT, windowsHide: true, timeout: 120000, maxBuffer: 10 * 1024 * 1024, ...options },
+      (err, stdout, stderr) => (err ? reject(Object.assign(err, { stderr })) : resolve(stdout.trim())));
+  });
+}
+const git = (...args) => run('git', args, { env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } });
+
+async function downloadZip(dest) {
+  const signal = AbortSignal.timeout(120000);
+  let url = ZIP_URL;
+  let response;
+  for (let hop = 0; ; hop++) {
+    const { protocol, hostname } = new URL(url);
+    if (protocol !== 'https:' || !ZIP_HOSTS.includes(hostname)) throw updateError('신뢰할 수 없는 다운로드 주소라 중단했습니다.');
+    response = await fetch(url, { redirect: 'manual', signal });
+    if (response.status < 300 || response.status >= 400) break;
+    const location = response.headers.get('location');
+    if (!location || hop >= 4) throw updateError('다운로드 주소를 따라갈 수 없습니다.');
+    url = new URL(location, url).href;
+  }
+  if (!response.ok) throw updateError(`다운로드에 실패했습니다. (HTTP ${response.status})`);
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of response.body) {
+    size += chunk.length;
+    if (size > MAX_ZIP) throw updateError('업데이트 파일이 50MB 를 넘어 중단했습니다.');
+    chunks.push(chunk);
+  }
+  fs.writeFileSync(dest, Buffer.concat(chunks));
+}
+
+async function checkSyntax(dir) {
+  const publicDir = path.join(dir, 'public');
+  const files = [path.join(dir, 'server.js'),
+    ...fs.readdirSync(publicDir).filter((f) => f.endsWith('.js')).map((f) => path.join(publicDir, f))];
+  try {
+    for (const file of files) await run(process.execPath, ['--check', file]);
+  } catch (err) {
+    console.error(err.stderr || err.message);
+    throw updateError('새 버전 파일이 손상되어 적용하지 않았습니다.');
+  }
+}
+
+function readPackage() {
+  return JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8').replace(/^\uFEFF/, ''));
+}
+
+// 새 버전이 다른 패키지를 요구할 때만 설치
+async function installDependencies(before) {
+  if (JSON.stringify(before.dependencies) === JSON.stringify(readPackage().dependencies)) return;
+  const args = ['install', '--no-save', '--omit=dev', '--no-audit', '--no-fund'];
+  try {
+    if (process.platform === 'win32') await run('cmd.exe', ['/d', '/c', 'npm', ...args], { timeout: 300000 });
+    else await run('npm', args, { timeout: 300000 });
+  } catch (err) {
+    console.error(err.stderr || err.message);
+    throw updateError('새 버전에 필요한 패키지를 설치하지 못해 이전 버전으로 되돌렸습니다. ZIP 을 새로 받아 설치해 주세요.');
+  }
+}
+
+async function updateWithGit() {
+  try {
+    await git('--version');
+  } catch {
+    throw updateError('Git 으로 받은 폴더인데 git 명령을 찾을 수 없습니다. Git 을 설치한 뒤 다시 시도해 주세요.', 409);
+  }
+  if (await git('branch', '--show-current') !== 'main') {
+    throw updateError('main 브랜치가 아니어서 자동 업데이트를 하지 않았습니다.', 409);
+  }
+  if (await git('status', '--porcelain')) {
+    throw updateError('저장하지 않은(커밋하지 않은) 로컬 변경이 있어 덮어쓰지 않았습니다. 변경 내용을 커밋하거나 보관(git stash)한 뒤 다시 시도해 주세요.', 409);
+  }
+  const before = readPackage();
+  const head = await git('rev-parse', 'HEAD');
+  try {
+    await git('pull', '--ff-only', 'origin', 'main');
+  } catch (err) {
+    console.error(err.stderr || err.message);
+    throw updateError('git pull 에 실패했습니다. 인터넷 연결을 확인하거나 터미널에서 직접 실행해 주세요.');
+  }
+  try {
+    await checkSyntax(ROOT);
+    await installDependencies(before);
+  } catch (err) {
+    await git('reset', '--keep', head);
+    throw err;
+  }
+  return await git('rev-parse', 'HEAD') !== head;
+}
+
+async function updateWithZip() {
+  const work = fs.mkdtempSync(path.join(TEMP_DIR, 'update-'));
+  const zip = path.join(work, 'main.zip');
+  const stage = path.join(work, 'stage');
+  const backup = path.join(work, 'backup');
+  const helper = async (...args) => JSON.parse(await python(UPDATER_SCRIPT, args, '업데이트 적용 실패')
+    .catch((err) => { throw updateError(err.message); }));
+  let keepBackup = false;
+  try {
+    await downloadZip(zip);
+    const { version } = await helper('extract', '--zip', zip, '--stage', stage);
+    if (compareVersions(version, CURRENT_VERSION) <= 0) return false; // 같은 버전·구버전으로는 덮어쓰지 않음
+    await checkSyntax(stage);
+    const before = readPackage();
+    keepBackup = true; // 파일 교체 시작 전부터 백업 보존 상태로 전환
+    await helper('apply', '--stage', stage, '--dest', ROOT, '--backup', backup);
+    try {
+      await installDependencies(before);
+    } catch (err) {
+      await helper('rollback', '--dest', ROOT, '--backup', backup);
+      keepBackup = false;
+      throw err;
+    }
+    keepBackup = false;
+    return true;
+  } finally {
+    if (!keepBackup) fs.rmSync(work, { recursive: true, force: true });
+    else console.error(`업데이트 백업이 보존되었습니다: ${backup}`);
+  }
+}
+
+// 이 서버가 종료되면 같은 포트·설정으로 새 서버를 띄우는 분리 프로세스
+const RESTART_HELPER = `
+const { spawn } = require('child_process');
+const net = require('net');
+const port = Number(process.env.PORT);
+let tries = 0;
+function start() {
+  const options = { cwd: process.env.NOVELGIF_ROOT, detached: true, stdio: 'ignore' };
+  const child = process.platform === 'win32'
+    ? spawn('cmd.exe', ['/d', '/c', 'start', '노벨 GIF', process.execPath, 'server.js'], options)
+    : spawn(process.execPath, ['server.js'], options);
+  child.unref();
+}
+function waitForExit() {
+  const socket = net.connect(port, '127.0.0.1');
+  socket.on('connect', () => { socket.destroy(); if (++tries < 50) setTimeout(waitForExit, 200); });
+  socket.on('error', start);
+}
+setTimeout(waitForExit, 900);
+`;
+
+function restartServer() {
+  spawn(process.execPath, ['-e', RESTART_HELPER], {
+    detached: true,
+    stdio: 'ignore',
+    windowsHide: true,
+    env: { ...process.env, PORT: String(PORT), ALLOW_REMOTE: ALLOW_REMOTE ? '1' : '0', OPEN_BROWSER: '0', NOVELGIF_ROOT: ROOT },
+  }).unref();
+  setTimeout(() => process.exit(RESTART_EXIT_CODE), 700);
+}
+
+app.post('/api/update/apply', async (req, res) => {
+  if (!isLocalClient(req)) return res.status(403).json({ error: '업데이트는 PC 에서 직접 접속했을 때만 가능합니다.' });
+  if (updating) return res.status(409).json({ error: '이미 업데이트 중입니다.' });
+  if (activeJobs > 0) return res.status(409).json({ error: '변환 작업이 끝난 뒤 업데이트해 주세요.' });
+  updating = true;
+  let restarting = false;
+  try {
+    restarting = fs.existsSync(path.join(ROOT, '.git')) ? await updateWithGit() : await updateWithZip();
+    checkCache = null;
+    res.json({ ok: true, updatedTo: readPackage().version, restarting });
+    if (restarting) restartServer();
+  } catch (err) {
+    console.error(`업데이트 실패: ${err.message}`);
+    res.status(err.status || 500).json({ error: err.expose ? err.message : '업데이트에 실패했습니다. 인터넷 연결을 확인하고 다시 시도해 주세요.' });
+  } finally {
+    updating = restarting; // 재시작 대기 중에는 계속 잠금
+  }
 });
 
 app.use('/api', (req, res) => res.status(404).json({ error: '없는 API 입니다.' }));

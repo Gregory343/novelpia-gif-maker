@@ -484,3 +484,114 @@ $('resetOutputDirBtn')?.addEventListener('click', async () => {
 
 loadOutputDir();
 loadHistory();
+
+// ---------- 자동 업데이트 ----------
+let updateInfo = null;
+let updateStatusTimer = null;
+
+// 변경 내역(간단한 마크다운)을 HTML 해석 없이 글자만 넣어 표시
+function renderNotes(markdown) {
+  const nodes = [];
+  let list = null;
+  for (const line of markdown.split('\n')) {
+    const text = line.replace(/\*\*|`/g, '').trim();
+    if (!text) continue;
+    const bullet = /^[-*] +(.*)/.exec(text);
+    const heading = /^#{2,4} +(.*)/.exec(text);
+    const el = document.createElement(bullet ? 'li' : heading ? 'h3' : 'p');
+    el.textContent = bullet ? bullet[1] : heading ? heading[1] : text;
+    if (bullet) {
+      if (!list) nodes.push(list = document.createElement('ul'));
+      list.append(el);
+    } else {
+      list = null;
+      nodes.push(el);
+    }
+  }
+  $('updateNotes').replaceChildren(...nodes);
+  if (!nodes.length) $('updateNotes').textContent = '변경 내역을 불러오지 못했습니다.';
+}
+
+function showUpdateStatus(message) {
+  clearTimeout(updateStatusTimer);
+  $('updateStatus').textContent = message;
+  updateStatusTimer = setTimeout(() => { $('updateStatus').textContent = ''; }, 3500);
+}
+
+async function checkUpdate(manual) {
+  try {
+    const res = await fetch(`/api/update/check${manual ? '?force=1' : ''}`);
+    if (!res.ok) throw new Error();
+    const data = await res.json();
+    $('versionBadge').textContent = `v${data.currentVersion}`;
+    $('versionBadge').hidden = false;
+    if (data.hasUpdate) {
+      updateInfo = data;
+      $('updateTitle').textContent = `🆕 새 버전 v${data.latestVersion} 이 나왔습니다! (현재 v${data.currentVersion})`;
+      renderNotes(data.notes);
+      $('updateApplyBtn').hidden = !data.canUpdate;
+      $('updateLocalOnly').hidden = data.canUpdate;
+      $('updateBanner').hidden = false;
+      if (manual) showUpdateStatus('');
+    } else if (manual) {
+      if (data.checked) $('updateBanner').hidden = true; // 이전 알림이 남아 있으면 치움
+      showUpdateStatus(data.checked ? `✅ 최신 버전(v${data.currentVersion})을 사용 중입니다.` : `⚠ ${data.error}`);
+    }
+  } catch {
+    if (manual) showUpdateStatus('⚠ 업데이트를 확인할 수 없습니다.');
+  }
+}
+
+// 새 버전의 서버가 응답할 때까지 최대 20초 대기 (/api/ping 은 즉시 응답)
+async function waitForRestart(version) {
+  const deadline = Date.now() + 20000;
+  while (Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, 700));
+    try {
+      const res = await fetch('/api/ping', { cache: 'no-store', signal: AbortSignal.timeout(Math.max(1000, deadline - Date.now())) });
+      if (res.ok && (await res.json()).version === version) return true;
+    } catch { /* 아직 재시작 중 */ }
+  }
+  return false;
+}
+
+$('updateCheckBtn').addEventListener('click', async () => {
+  const button = $('updateCheckBtn');
+  button.disabled = true;
+  $('updateStatus').textContent = '확인 중…';
+  await checkUpdate(true);
+  button.disabled = false;
+});
+
+$('updateNotesBtn').addEventListener('click', () => {
+  const open = $('updateNotes').hidden;
+  $('updateNotes').hidden = !open;
+  $('updateNotesBtn').setAttribute('aria-expanded', String(open));
+});
+
+$('updateCloseBtn').addEventListener('click', () => { $('updateBanner').hidden = true; });
+
+$('updateApplyBtn').addEventListener('click', async () => {
+  const button = $('updateApplyBtn');
+  const progress = $('updateProgress');
+  button.disabled = true;
+  progress.textContent = '⏳ 최신 버전을 내려받아 업데이트 중입니다…';
+  try {
+    const res = await fetch('/api/update/apply', { method: 'POST' });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error);
+    if (!data.restarting) {
+      progress.textContent = `✅ 받을 수 있는 새 파일이 아직 없습니다. (현재 v${updateInfo.currentVersion}) 잠시 후 다시 시도해 주세요.`;
+      button.disabled = false;
+      return;
+    }
+    progress.textContent = '🔄 새 버전으로 재시작 중입니다…';
+    if (await waitForRestart(data.updatedTo)) location.reload();
+    else progress.textContent = '⚠ 업데이트는 끝났지만 서버가 다시 켜지지 않았습니다. 실행하기.bat 을 다시 실행한 뒤 새로고침해 주세요.';
+  } catch (err) {
+    progress.textContent = `⚠ ${err.message}`;
+    button.disabled = false;
+  }
+});
+
+checkUpdate(false);
