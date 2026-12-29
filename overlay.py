@@ -2,7 +2,8 @@
 
 python overlay.py --output overlay.png --width 400 --height 600 --params '{...}' [--logo logo.png]
 
-params: text, textPosition(top|middle|bottom), fontSize(400px 너비 기준), textColor, strokeColor,
+params: text, titlePosition(top|middle|bottom|custom), titleX · titleY(custom 일 때 제목 중심, 0~1),
+        fontSize(400px 너비 기준), textColor, strokeColor,
         logoPosition(top|middle|bottom), logoWidth(출력 너비 대비 %)
 """
 import argparse
@@ -15,6 +16,7 @@ from PIL import Image, ImageDraw, ImageFilter, ImageFont
 FONT_DIR = os.path.join(os.environ.get("WINDIR", r"C:\Windows"), "Fonts")
 FONT_NAMES = ["malgunbd.ttf", "gulim.ttc", "batang.ttc", "arial.ttf"]
 MARGIN = 0.05          # 위·아래 여백 (높이 비율)
+CUSTOM_MARGIN = 0.02   # 자유 위치의 가장자리 여백 (짧은 변 비율)
 MAX_LINES = 4
 MAX_LOGO_HEIGHT = 0.45  # 세로로 긴 로고가 표지를 덮지 않게
 
@@ -49,7 +51,10 @@ def wrap(text, font, max_width):
 
 
 def text_block(params, width, height):
-    """외곽선 + 부드러운 그림자가 있는 제목을 (너비 = 출력 너비)의 투명 이미지로 그림."""
+    """외곽선 + 부드러운 그림자가 있는 제목을 (너비 = 출력 너비)의 투명 이미지로 그림.
+
+    (이미지, 여백을 포함한 실제 글자 너비)를 돌려줌. 글자는 이미지의 가로 가운데에 있음.
+    """
     size = max(8, round(params["fontSize"] * width / 400))
     while True:
         font = load_font(size)
@@ -75,7 +80,8 @@ def text_block(params, width, height):
                        stroke_width=stroke, stroke_fill=params["strokeColor"])
     block = shadow.filter(ImageFilter.GaussianBlur(max(2, size * 0.1)))
     block.alpha_composite(text)
-    return block
+    text_width = round(max((font.getlength(line) for line in lines), default=0)) + pad * 2
+    return block, text_width
 
 
 def logo_block(path, params, width, height):
@@ -88,14 +94,28 @@ def logo_block(path, params, width, height):
     return block
 
 
+def place(center, size, total, margin):
+    """중심 좌표를 시작 좌표로 바꾸고 [margin, total - size - margin] 안으로 제한. 안 들어가면 가운데."""
+    high = total - size - margin
+    if high < margin:
+        return round((total - size) / 2)
+    return round(min(max(center - size / 2, margin), high))
+
+
 def build(params, width, height, logo_path=None):
     canvas = Image.new("RGBA", (width, height), (0, 0, 0, 0))
     groups = {"top": [], "middle": [], "bottom": []}
     # 같은 위치를 고르면 로고 아래에 제목이 쌓임
     if logo_path:
         groups[params["logoPosition"]].append(logo_block(logo_path, params, width, height))
+    title = custom = None
     if params.get("text"):
-        groups[params["textPosition"]].append(text_block(params, width, height))
+        title, title_width = text_block(params, width, height)
+        position = params.get("titlePosition") or params.get("textPosition") or "bottom"
+        if position == "custom":
+            custom = title_width
+        else:
+            groups[position].append(title)
     for position, blocks in groups.items():
         if not blocks:
             continue
@@ -108,6 +128,13 @@ def build(params, width, height, logo_path=None):
             y += block.height
             if y >= height:
                 break
+    if custom is not None:
+        margin = round(min(width, height) * CUSTOM_MARGIN)
+        left = place(params.get("titleX", 0.5) * width, custom, width, margin)
+        top = place(params.get("titleY", 0.85) * height, title.height, height, margin)
+        layer = Image.new("RGBA", (width, height), (0, 0, 0, 0))
+        layer.paste(title, (left - (width - custom) // 2, top))  # paste 는 음수 좌표를 잘라 줌
+        canvas.alpha_composite(layer)
     return canvas
 
 

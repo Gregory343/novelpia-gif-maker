@@ -110,7 +110,8 @@ const PYTHON = process.env.PYTHON || 'python';
 const INPAINT_SCRIPT = path.join(ROOT, 'inpaint.py');
 const MOTION_SCRIPT = path.join(ROOT, 'motion.py');
 const OVERLAY_SCRIPT = path.join(ROOT, 'overlay.py');
-const POSITIONS = ['top', 'middle', 'bottom'];
+const POSITIONS = ['top', 'middle', 'bottom', 'custom']; // custom = 제목 자유 위치 (titleX · titleY)
+const LOGO_POSITIONS = POSITIONS.slice(0, 3);
 const MAX_TITLE = 60;
 const HISTORY_LIMIT = 20;
 // 색감 보정: [기본값, 최소, 최대]
@@ -641,15 +642,22 @@ function parseOverlay(input) {
   }
   if (!text && !logo) return null;
   const hex = (value, fallback) => (/^#[0-9a-fA-F]{6}$/.test(value) ? value : fallback);
+  // textPosition 은 v1.10 까지 쓰던 이름
+  const titlePosition = pick(input.titlePosition ?? input.textPosition, POSITIONS, 'bottom');
   return {
     logo,
     params: {
       text,
-      textPosition: pick(input.textPosition, POSITIONS, 'bottom'),
+      titlePosition,
+      // 제목 중심 좌표 (출력 너비·높이 대비 0~1)
+      ...(titlePosition === 'custom' ? {
+        titleX: clamp(num(input.titleX, 0.5), 0, 1),
+        titleY: clamp(num(input.titleY, 0.85), 0, 1),
+      } : {}),
       fontSize: Math.round(clamp(num(input.fontSize, 36), 20, 72)),
       textColor: hex(input.textColor, '#ffffff'),
       strokeColor: hex(input.strokeColor, '#000000'),
-      logoPosition: pick(input.logoPosition, POSITIONS, 'top'),
+      logoPosition: pick(input.logoPosition, LOGO_POSITIONS, 'top'),
       logoWidth: Math.round(clamp(num(input.logoWidth, 70), 20, 95)),
     },
   };

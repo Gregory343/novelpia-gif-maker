@@ -50,7 +50,9 @@ let logo = null; // 업로드한 로고 { id, width, height, previewUrl }
 function overlayValues() {
   return {
     text: $('titleText').value.trim(),
-    textPosition: $('textPosition').value,
+    titlePosition: $('textPosition').value,
+    titleX: Number($('titleX').value) / 100,
+    titleY: Number($('titleY').value) / 100,
     fontSize: clamp(Number($('fontSize').value) || 36, 20, 72),
     textColor: $('textColor').value,
     strokeColor: $('strokeColor').value,
@@ -110,6 +112,13 @@ $('logoRemove').addEventListener('click', () => {
 });
 
 // ---------- 제목 / 로고 실시간 오버레이 (overlay.py 와 같은 배치) ----------
+const customMargin = (W, H) => Math.min(W, H) * 0.02;
+// overlay.py 의 place(): 중심 좌표 → 가장자리 안으로 제한한 시작 좌표
+function placeTitle(center, size, total, margin) {
+  const high = total - size - margin;
+  return high < margin ? (total - size) / 2 : clamp(center - size / 2, margin, high);
+}
+
 function wrapText(ctx, text, maxWidth) {
   const lines = [];
   let line = '';
@@ -136,6 +145,7 @@ function wrapText(ctx, text, maxWidth) {
 function drawTitle(ctx, W, H) {
   const options = overlayValues();
   const groups = { top: [], middle: [], bottom: [] };
+  let rect = null; // 제목이 그려진 영역 (드래그 손잡이 위치)
   const image = $('logoThumb');
   if (logo && image.complete && image.naturalWidth) {
     const scale = Math.min((W * options.logoWidth) / 100 / image.naturalWidth, (H * 0.45) / image.naturalHeight);
@@ -143,6 +153,8 @@ function drawTitle(ctx, W, H) {
     const h = image.naturalHeight * scale;
     groups[options.logoPosition].push({ height: h, draw: (y) => ctx.drawImage(image, (W - w) / 2, y, w, h) });
   }
+  let custom = null;
+  let customWidth = 0;
   if (options.text) {
     let size = (options.fontSize * W) / 400;
     let stroke;
@@ -157,9 +169,12 @@ function drawTitle(ctx, W, H) {
     }
     const lineHeight = size * 1.28;
     const pad = stroke + size * 0.25;
-    groups[options.textPosition].push({
+    const textWidth = Math.max(0, ...lines.map((line) => ctx.measureText(line).width)) + pad * 2;
+    const title = {
       height: lineHeight * lines.length + pad * 2,
-      draw: (y) => {
+      draw: (y, cx = W / 2) => {
+        rect = { x: cx - textWidth / 2, y, w: textWidth, h: title.height };
+        ctx.font = `700 ${size}px "Malgun Gothic", sans-serif`;
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
         ctx.lineJoin = 'round';
@@ -171,12 +186,15 @@ function drawTitle(ctx, W, H) {
           ctx.shadowColor = 'rgba(0,0,0,0.75)';
           ctx.shadowBlur = size * 0.2;
           ctx.shadowOffsetY = size * 0.09;
-          ctx.strokeText(line, W / 2, ly);
+          ctx.strokeText(line, cx, ly);
           ctx.shadowColor = 'transparent';
-          ctx.fillText(line, W / 2, ly);
+          ctx.fillText(line, cx, ly);
         });
       },
-    });
+    };
+    if (options.titlePosition === 'custom') custom = title;
+    else groups[options.titlePosition].push(title);
+    customWidth = textWidth;
   }
   for (const [position, blocks] of Object.entries(groups)) {
     const total = blocks.reduce((sum, b) => sum + b.height, 0);
@@ -186,16 +204,32 @@ function drawTitle(ctx, W, H) {
       y += block.height;
     }
   }
+  if (custom) {
+    const margin = customMargin(W, H);
+    const left = placeTitle(options.titleX * W, customWidth, W, margin);
+    custom.draw(placeTitle(options.titleY * H, custom.height, H, margin), left + customWidth / 2);
+  }
+  return rect;
 }
 
 // 영상·이미지 탭의 크롭 상자 안에 같은 내용을 그림
 function drawOverlayPreview() {
+  for (const id of ['titleX', 'titleY']) {
+    document.querySelector(`output[for="${id}"]`).textContent = `${Math.round(Number($(id).value))}%`;
+  }
   for (const canvas of document.querySelectorAll('.preview-overlay')) {
     const ctx = canvas.getContext('2d');
     ctx.clearRect(0, 0, canvas.width, canvas.height);
     ctx.save();
-    drawTitle(ctx, canvas.width, canvas.height);
+    const rect = drawTitle(ctx, canvas.width, canvas.height);
     ctx.restore();
+    const handle = canvas.parentElement.querySelector('.title-handle');
+    handle.hidden = !rect;
+    if (!rect) continue;
+    handle.style.left = `${(rect.x / canvas.width) * 100}%`;
+    handle.style.top = `${(rect.y / canvas.height) * 100}%`;
+    handle.style.width = `${(rect.w / canvas.width) * 100}%`;
+    handle.style.height = `${(rect.h / canvas.height) * 100}%`;
   }
 }
 for (const id of ['titleText', 'textPosition', 'fontSize', 'textColor', 'strokeColor', 'logoPosition', 'logoWidth']) {
@@ -203,6 +237,56 @@ for (const id of ['titleText', 'textPosition', 'fontSize', 'textColor', 'strokeC
   $(id).addEventListener('change', drawOverlayPreview);
 }
 $('logoThumb').addEventListener('load', drawOverlayPreview);
+
+// ---------- 제목 자유 위치: 슬라이더 · 가운데 정렬 · 드래그 ----------
+function useCustomTitle() {
+  $('textPosition').value = 'custom';
+  drawOverlayPreview();
+}
+for (const id of ['titleX', 'titleY']) $(id).addEventListener('input', useCustomTitle);
+$('titleCenterBtn').addEventListener('click', () => {
+  $('titleX').value = 50;
+  useCustomTitle();
+});
+
+for (const handle of document.querySelectorAll('.title-handle')) {
+  let drag = null;
+  handle.addEventListener('pointerdown', (e) => {
+    e.stopPropagation(); // 크롭 상자는 움직이지 않음
+    if (e.button !== 0 || drag) return;
+    e.preventDefault();
+    const box = handle.parentElement.querySelector('.preview-overlay').getBoundingClientRect();
+    const own = handle.getBoundingClientRect();
+    // 지금 보이는 제목의 중심(0~1)에서 끌기 시작 (상단/중단/하단에서도 튀지 않음)
+    const x = (own.left + own.width / 2 - box.left) / box.width;
+    const y = (own.top + own.height / 2 - box.top) / box.height;
+    drag = { id: e.pointerId, sx: e.clientX, sy: e.clientY, x, y, box, w: own.width / box.width, h: own.height / box.height };
+    handle.setPointerCapture(e.pointerId);
+    handle.classList.add('dragging');
+  });
+  handle.addEventListener('pointermove', (e) => {
+    if (e.pointerId !== drag?.id) return;
+    const dx = e.clientX - drag.sx;
+    const dy = e.clientY - drag.sy;
+    if (!dx && !dy) return;
+    const { box } = drag;
+    const margin = customMargin(box.width, box.height);
+    // 제목이 실제로 갈 수 있는 범위로 제한해 슬라이더 값과 화면이 어긋나지 않게 함
+    const limit = (value, size, total) => {
+      const min = Math.min(size / 2 + margin / total, 0.5);
+      return clamp(value, min, 1 - min) * 100;
+    };
+    $('titleX').value = limit(drag.x + dx / box.width, drag.w, box.width);
+    $('titleY').value = limit(drag.y + dy / box.height, drag.h, box.height);
+    useCustomTitle();
+  });
+  const stop = (e) => {
+    if (e.pointerId !== drag?.id) return;
+    drag = null;
+    handle.classList.remove('dragging');
+  };
+  for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) handle.addEventListener(type, stop);
+}
 drawOverlayPreview(); // 새로고침 시 브라우저가 입력값을 복원해도 반영
 
 // ---------- 설정 서브 탭 ----------

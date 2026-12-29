@@ -112,6 +112,7 @@
             <div id="cropBox" class="box crop">
               <canvas id="videoLiveFx" hidden></canvas>
               <canvas class="preview-overlay" width="800" height="1200"></canvas>
+              <div class="title-handle" title="끌어서 제목 위치 옮기기" hidden></div>
               <i data-h="nw"></i><i data-h="ne"></i><i data-h="sw"></i><i data-h="se"></i>
             </div>
             <div id="videoFxRegionBox" class="box fx-region-box" hidden><span>공통 영역</span><i data-h="nw"></i><i data-h="ne"></i><i data-h="sw"></i><i data-h="se"></i></div>
@@ -304,6 +305,7 @@
               <label>제목 위치
                 <select id="textPosition">
                   <option value="top">상단</option><option value="middle">중단</option><option value="bottom" selected>하단</option>
+                  <option value="custom">직접 지정 (X · Y 자유 위치)</option>
                 </select>
               </label>
               <label>글자 크기 (20~72)
@@ -315,6 +317,16 @@
               <label>외곽선 색
                 <input id="strokeColor" type="color" value="#000000">
               </label>
+            </div>
+            <div class="title-pos">
+              <label>가로 X <output for="titleX"></output>
+                <span class="row"><input id="titleX" type="range" min="0" max="100" step="0.1" value="50"></span>
+              </label>
+              <label>세로 Y <output for="titleY"></output>
+                <span class="row"><input id="titleY" type="range" min="0" max="100" step="0.1" value="85"></span>
+              </label>
+              <button id="titleCenterBtn" type="button" title="제목을 가로 가운데(X 50%)로 맞춥니다">가운데 정렬</button>
+              <p class="hint">슬라이더를 움직이거나 미리보기의 제목을 마우스로 끌면 <b>직접 지정</b>으로 바뀝니다.</p>
             </div>
             <label>투명 PNG 로고 (선택)
               <input id="logoInput" type="file" accept=".png,.webp,image/png,image/webp">
@@ -417,6 +429,7 @@
               <canvas id="liveBase" hidden></canvas>
               <canvas id="liveFx" hidden></canvas>
               <canvas class="preview-overlay" width="800" height="1200"></canvas>
+              <div class="title-handle" title="끌어서 제목 위치 옮기기" hidden></div>
               <i data-h="nw"></i><i data-h="ne"></i><i data-h="sw"></i><i data-h="se"></i>
             </div>
             <div id="imageFxRegionBox" class="box fx-region-box" hidden><span>공통 영역</span><i data-h="nw"></i><i data-h="ne"></i><i data-h="sw"></i><i data-h="se"></i></div>
